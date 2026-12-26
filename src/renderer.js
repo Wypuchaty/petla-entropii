@@ -111,59 +111,127 @@
   uniform float uGridRadius;
   uniform float uFormType;
   uniform vec2 uLightPos;
+  uniform float uAtmoEnergy;
+  uniform vec4 uSingularity; // x, y, radius, strength (px, px, px, 0..1)
   uniform vec4 uFloorBins[${BIN_COUNT}];
 
   void main() {
     vec2 px = vec2(vUv.x * uResolution.x, (1.0 - vUv.y) * uResolution.y);
 
-    // Głęboka architektoniczna winieta tła
+    // Głęboka architektoniczna ciemnia muzealna + delikatne załamanie tła przy osobliwości
+    vec2 bgPx = px;
+    float singStrength = clamp(uSingularity.w, 0.0, 1.0);
+    float singDist = length(px - uSingularity.xy);
+    float singR = max(24.0, uSingularity.z);
+    if (singStrength > 0.001) {
+      float normD = singDist / singR;
+      float lensPull = exp(-normD * normD * 1.15) * singStrength * 22.0;
+      vec2 singDir = singDist > 0.001 ? (px - uSingularity.xy) / singDist : vec2(0.0);
+      bgPx -= singDir * lensPull * smoothstep(0.05, 0.65, normD);
+    }
+
     vec2 bgCenter = vec2(uResolution.x * 0.5, uGridCenter.y + uResolution.y * 0.06);
-    float bgDist = length(px - bgCenter) / (length(uResolution) * 0.72);
+    float bgDist = length(bgPx - bgCenter) / (length(uResolution) * 0.72);
     vec3 col = mix(uBgInner, uBgOuter, clamp(bgDist, 0.0, 1.0));
 
-    // Wolumetryczne światło galeryjne kierowane delikatnie w stronę ruchomego reflektora
-    vec2 lightSrc = vec2(mix(uResolution.x * 0.14, uLightPos.x, 0.25), -uResolution.y * 0.28);
-    vec2 toPx = px - lightSrc;
+    // Wolumetryczne światło galeryjne (slow breathing rhythm 0.04–0.15 Hz)
+    vec2 lightSrc = vec2(mix(uResolution.x * 0.16, uLightPos.x, 0.28), -uResolution.y * 0.28);
+    vec2 toPx = bgPx - lightSrc;
     vec2 toTarget = normalize(uLightPos - lightSrc + vec2(0.001));
     float targetAngle = atan(toTarget.y, toTarget.x);
     float rayLen = length(toPx);
     float rayAngle = atan(toPx.y, toPx.x);
-    float beam1 = exp(-pow((rayAngle - targetAngle) * 5.0, 2.0));
-    float beam2 = exp(-pow((rayAngle - (targetAngle + 0.24)) * 7.8, 2.0));
-    float beamAtt = exp(-rayLen / max(1.0, length(uResolution) * 0.88));
-    float shimmer = 0.88 + 0.12 * sin(rayAngle * 14.0 + uTime * 0.28);
-    col += uSpotColor * (beam1 * 0.048 + beam2 * 0.024) * beamAtt * shimmer;
+    float drift = sin(uTime * 0.28) * 0.045;
+    float beam1 = exp(-pow((rayAngle - (targetAngle + drift)) * 4.6, 2.0));
+    float beam2 = exp(-pow((rayAngle - (targetAngle + 0.25 - drift * 0.7)) * 7.2, 2.0));
+    float beam3 = exp(-pow((rayAngle - (targetAngle - 0.22 + drift * 0.5)) * 8.6, 2.0));
+    float beamAtt = exp(-rayLen / max(1.0, length(uResolution) * 0.86));
+    float rayShaft = 0.86 + 0.14 * sin(rayAngle * 16.0 + uTime * 0.34);
+    float hazeBoost = 1.0 + uAtmoEnergy * 0.42;
+    col += uSpotColor * (beam1 * 0.054 + beam2 * 0.028 + beam3 * 0.018) * beamAtt * rayShaft * hazeBoost;
 
-    // Oddychająca poświata za monolitem
-    float haloDist = length(px - uGridCenter) / max(1.0, uGridRadius * 1.12);
-    float breath = 0.90 + 0.10 * sin(uTime * 0.62);
-    float halo = pow(max(0.0, 1.0 - haloDist), 1.95) * uAmbientGlow.a * breath;
+    // Oddychająca poświata za rzeźbą (powolny cykl ~12 s)
+    float haloDist = length(bgPx - uGridCenter) / max(1.0, uGridRadius * 1.14);
+    float breath = 0.90 + 0.10 * sin(uTime * 0.52);
+    float halo = pow(max(0.0, 1.0 - haloDist), 2.0) * uAmbientGlow.a * breath * (1.0 + uAtmoEnergy * 0.28);
     col += uAmbientGlow.rgb * halo * 1.25;
 
-    // Precyzyjna, architektoniczna rama dopasowana do aktualnej formy rzeźby
+    // Precyzyjna, architektoniczna rama dopasowana do wszystkich 6 form rzeźby (0..5)
     if (uMatrixAlpha > 0.001) {
-      bool onBorder = false;
+      float borderMask = 0.0;
+      vec2 mSize = max(vec2(1.0), uMatrixRect.zw - uMatrixRect.xy);
+      float minDim = min(mSize.x, mSize.y);
+
       if (uFormType < 0.5) {
-        vec2 padMin = uMatrixRect.xy - vec2(7.0);
-        vec2 padMax = uMatrixRect.zw + vec2(7.0);
-        bool insideX = px.x >= padMin.x && px.x <= padMax.x;
-        bool insideY = px.y >= padMin.y && px.y <= padMax.y;
-        onBorder = (insideX && (abs(px.y - padMin.y) < 0.7 || abs(px.y - padMax.y) < 0.7)) ||
-                   (insideY && (abs(px.x - padMin.x) < 0.7 || abs(px.x - padMax.x) < 0.7));
+        // 0: Monolit (prostokąt)
+        vec2 halfR = mSize * 0.5 + vec2(7.5);
+        vec2 dBox = abs(px - uGridCenter) - halfR;
+        float sdfBox = length(max(dBox, 0.0)) + min(max(dBox.x, dBox.y), 0.0);
+        borderMask = 1.0 - smoothstep(0.0, 1.15, abs(sdfBox));
+      } else if (uFormType < 1.5) {
+        // 1: Zaćmienie (okrąg)
+        float ringR = minDim * 0.52 + 8.0;
+        borderMask = 1.0 - smoothstep(0.0, 1.2, abs(length(px - uGridCenter) - ringR));
       } else if (uFormType < 2.5) {
-        float ringR = min(uMatrixRect.z - uMatrixRect.x, uMatrixRect.w - uMatrixRect.y) * 0.52 + 8.0;
+        // 2: Spirala Fibonacciego (okrąg + delikatna wewnętrzna aureola)
         float distC = length(px - uGridCenter);
-        onBorder = abs(distC - ringR) < 0.75;
-      } else {
-        vec2 mSize = max(vec2(1.0), uMatrixRect.zw - uMatrixRect.xy);
+        float ringOuter = minDim * 0.52 + 8.0;
+        float ringInner = ringOuter * 0.618;
+        float m1 = 1.0 - smoothstep(0.0, 1.15, abs(distC - ringOuter));
+        float m2 = (1.0 - smoothstep(0.0, 1.0, abs(distC - ringInner))) * 0.48;
+        borderMask = max(m1, m2);
+      } else if (uFormType < 3.5) {
+        // 3: Kryształowy Diament (romb)
         float rx = mSize.x * 0.45 + 10.0;
         float ry = mSize.y * 0.52 + 10.0;
-        float dDiam = abs(px.x - uGridCenter.x) / rx + abs(px.y - uGridCenter.y) / ry;
-        onBorder = abs(dDiam - 1.0) < 0.0045;
+        float dDiam = (abs(px.x - uGridCenter.x) / rx + abs(px.y - uGridCenter.y) / ry - 1.0) * min(rx, ry);
+        borderMask = 1.0 - smoothstep(0.0, 1.45, abs(dDiam));
+      } else if (uFormType < 4.5) {
+        // 4: Węzeł Torusa / Wstęga Möbiusa 3D (podwójna elipsa / owal architektoniczny)
+        vec2 dp = px - uGridCenter;
+        float ca = cos(0.32);
+        float sa = sin(0.32);
+        vec2 p1 = vec2(dp.x * ca - dp.y * sa, dp.x * sa + dp.y * ca);
+        vec2 p2 = vec2(dp.x * ca + dp.y * sa, -dp.x * sa + dp.y * ca);
+        float rx = mSize.x * 0.49 + 9.0;
+        float ry = mSize.y * 0.34 + 9.0;
+        float d1 = abs(length(p1 / vec2(rx, ry)) - 1.0) * min(rx, ry);
+        float d2 = abs(length(p2 / vec2(rx * 0.94, ry * 1.16)) - 1.0) * min(rx, ry);
+        float m1 = 1.0 - smoothstep(0.0, 1.25, d1);
+        float m2 = (1.0 - smoothstep(0.0, 1.25, d2)) * 0.72;
+        borderMask = max(m1, m2);
+      } else {
+        // 5: Świątynny Łuk / Sakralna Mandala (podwójna mandala + subtelna rozeta/łuk)
+        vec2 dp = px - uGridCenter;
+        float distC = length(dp);
+        float ang = atan(dp.y, dp.x);
+        float outerR = minDim * 0.51 + 8.0;
+        float rosette = outerR * (0.80 + 0.045 * cos(ang * 12.0 + uTime * 0.08));
+        float innerArch = outerR * 0.56;
+        float mOuter = 1.0 - smoothstep(0.0, 1.15, abs(distC - outerR));
+        float mRosette = (1.0 - smoothstep(0.0, 1.25, abs(distC - rosette))) * 0.68;
+        float mInner = (1.0 - smoothstep(0.0, 1.05, abs(distC - innerArch))) * 0.42;
+        borderMask = max(mOuter, max(mRosette, mInner));
       }
-      if (onBorder) {
-        col = mix(col, uHorizonGlow, 0.12 * uMatrixAlpha);
+
+      if (borderMask > 0.001) {
+        col = mix(col, uHorizonGlow, 0.14 * borderMask * uMatrixAlpha);
       }
+    }
+
+    // Hipnotyczne halo grawitacyjne i delikatne załamanie światła wokół osobliwości
+    if (singStrength > 0.001) {
+      float normD = singDist / singR;
+      float coreDark = exp(-normD * normD * 10.0) * 0.28 * singStrength;
+      col *= (1.0 - coreDark);
+
+      float eRing1 = exp(-pow((normD - 0.36) * 14.0, 2.0));
+      float eRing2 = exp(-pow((normD - 0.72) * 8.5, 2.0)) * 0.45;
+      float swirlAng = atan(px.y - uSingularity.y, px.x - uSingularity.x);
+      float swirlMod = 0.78 + 0.22 * sin(swirlAng * 3.0 - uTime * 1.45 + normD * 5.0);
+      vec3 haloCol = mix(uSpotColor, uHorizonGlow, 0.55);
+      col += haloCol * (eRing1 * 0.26 + eRing2 * 0.14) * swirlMod * singStrength;
+      col += uHorizonGlow * exp(-normD * 2.2) * 0.075 * singStrength;
     }
 
     // Subtelna fala rezonansu w tle przy domknięciu DEFRAG
@@ -212,10 +280,17 @@
       float fT = clamp(dy / max(1.0, uResolution.y - uFloorY), 0.0, 1.0);
       col = mix(uFloorTop, uFloorBottom, fT);
 
-      // Subtelne tańczące kaustyki świetlne na wypolerowanym bazalcie
-      float cWave1 = sin(px.x * 0.032 + dy * 0.14 + uTime * 0.42);
-      float cWave2 = cos(px.x * 0.021 - dy * 0.19 - uTime * 0.31);
-      float caustic = 0.88 + 0.16 * smoothstep(-0.3, 0.9, cWave1 * cWave2);
+      // Dynamiczne kaustyki świetlne na wypolerowanym czarnym bazalcie
+      float cSpeed = 0.42 + uAtmoEnergy * 0.65;
+      float singWarp = 0.0;
+      if (singStrength > 0.001) {
+        float sdx = abs(px.x - uSingularity.x) / max(40.0, singR * 1.4);
+        singWarp = exp(-sdx * sdx) * singStrength * 2.2;
+      }
+      float cWave1 = sin(px.x * 0.032 + dy * 0.14 + uTime * cSpeed + singWarp);
+      float cWave2 = cos(px.x * 0.021 - dy * 0.19 - uTime * (cSpeed * 0.74) - singWarp * 0.65);
+      float causticBase = smoothstep(-0.35, 0.92, cWave1 * cWave2);
+      float caustic = 0.86 + causticBase * (0.16 + uAtmoEnergy * 0.18 + singWarp * 0.09);
 
       float span = max(1.0, uRightWallX - uLeftWallX);
       float tBin = (px.x - uLeftWallX) / span;
@@ -231,16 +306,23 @@
         vec4 wideCol = (nearCol * 2.0 + uFloorBins[lIdx] + uFloorBins[rIdx]) * 0.25;
 
         // Cień kontaktowy u samej nasady kopca
-        float contactShadow = exp(-dy * 0.36) * clamp(nearCol.a * 1.5, 0.0, 0.50);
+        float contactShadow = exp(-dy * 0.36) * clamp(nearCol.a * 1.45, 0.0, 0.48);
         col *= (1.0 - contactShadow);
 
         float edgeFade = smoothstep(-0.02, 0.07, tBin) * smoothstep(1.02, 0.93, tBin);
-        float yNear = exp(-dy * 0.088);
-        float yWide = exp(-dy * 0.028);
-        float boost = (0.72 + uFloorGlowBoost * 0.36) * edgeFade;
+        float yNear = exp(-dy * 0.086);
+        float yWide = exp(-dy * 0.026);
+        float boost = (0.72 + uFloorGlowBoost * 0.34 + uAtmoEnergy * 0.20) * edgeFade;
 
-        col += nearCol.rgb * nearCol.a * yNear * boost * caustic * 1.05;
-        col += wideCol.rgb * wideCol.a * yWide * boost * 0.58;
+        col += nearCol.rgb * nearCol.a * yNear * boost * caustic * 1.08;
+        col += wideCol.rgb * wideCol.a * yWide * boost * (0.56 + causticBase * 0.14);
+      }
+
+      // Delikatne odbicie aureoli osobliwości na tafli bazaltu
+      if (singStrength > 0.001) {
+        float sx = abs(px.x - uSingularity.x) / max(36.0, singR * 0.95);
+        float sRefl = exp(-sx * sx * 1.8) * exp(-dy * 0.035) * singStrength;
+        col += uHorizonGlow * sRefl * 0.20 * caustic;
       }
 
       // Świetlista linia horyzontu z miękkim blaskiem na środku
@@ -327,7 +409,8 @@
     vec2 projCenter = screenCenter + (aPosAngSize.xy - screenCenter + uCamOffset * (1.0 - persp * 0.65)) * persp;
 
     float sizeP = aPosAngSize.w * persp;
-    float padSize = sizeP + 6.5 * persp;
+    float nearBokeh = smoothstep(-22.0, -140.0, depthZ);
+    float padSize = sizeP + (6.5 + nearBokeh * 8.0) * persp;
     vec2 scaled = aCorner * padSize;
 
     // Delikatne 3D skrócenie perspektywiczne przy obrocie fasetek (tiltX, tiltY)
@@ -378,6 +461,29 @@
 
   out vec4 outColor;
 
+  // Subtelna interferencja cienkowarstwowa (aproksymacja Airy / Quilez cosine)
+  vec3 thinFilmIridescence(float NdotV, float dNm, float nFilm, float phaseOffset) {
+    float sinT2 = max(0.0, 1.0 - NdotV * NdotV) / (nFilm * nFilm);
+    float cosT = sqrt(max(0.0, 1.0 - sinT2));
+    float opd = 2.0 * nFilm * dNm * cosT; // Optical path difference (nm)
+    vec3 wavelengths = vec3(650.0, 510.0, 475.0);
+    vec3 airy = 0.5 + 0.5 * cos(6.2831853 * (opd / wavelengths + phaseOffset));
+    vec3 iq = 0.5 + 0.5 * cos(6.2831853 * (fract(opd * 0.00145) + vec3(0.0, 0.33, 0.67)));
+    vec3 raw = mix(airy, iq, 0.30);
+    float luma = dot(raw, vec3(0.2126, 0.7152, 0.0722));
+    // Lekka desaturacja — zero kiczowatej tęczy
+    return mix(vec3(luma), raw, 0.58);
+  }
+
+  // Anizotropowy połysk GGX-inspired dla 24-karatowego szczotkowanego złota
+  float anisoSpec(vec3 N, vec3 H, vec3 T, vec3 B, float ax, float ay) {
+    float NoH = max(0.0001, dot(N, H));
+    float ToH = dot(T, H);
+    float BoH = dot(B, H);
+    float d = (ToH * ToH) / (ax * ax) + (BoH * BoH) / (ay * ay) + NoH * NoH;
+    return 1.0 / max(0.001, 3.14159 * ax * ay * d * d);
+  }
+
   void main() {
     float depthAO = vMeta.x;
     float spinEnergy = vMeta.y;
@@ -387,23 +493,28 @@
     float tiltY = vSculpt.y;
     float accent = vSculpt.z;
 
-    float halfSize = vSize * 0.5;
-    float radius = clamp(vSize * 0.17, 1.4, 2.8);
-    vec2 inner = vec2(halfSize - radius);
+    // Delikatny Depth-of-Field (soft bokeh) dla kryształów najbliżej kamery (vDepthZ < -22)
+    float nearBokeh = smoothstep(-22.0, -140.0, vDepthZ);
+    float feather = 0.65 + nearBokeh * 3.8;
+
+    float halfSize = vSize * (0.5 + nearBokeh * 0.14);
+    float radius = clamp(vSize * (0.17 + nearBokeh * 0.18), 1.4, max(2.8, halfSize * 0.82));
+    vec2 inner = vec2(max(0.0, halfSize - radius));
     vec2 q = abs(vLocal) - inner;
     float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 
     // Obszar poza bryłą kryształu: miękki cień kontaktowy
-    if (sdf > 0.65) {
+    if (sdf > feather) {
       vec2 shQ = abs(vLocal - vec2(1.2, 1.9)) - inner;
       float shSdf = length(max(shQ, 0.0)) + min(max(shQ.x, shQ.y), 0.0) - radius;
-      float shadowAlpha = exp(-max(0.0, shSdf) * 0.72) * 0.36 * (1.0 - clamp(vFlash * 0.7, 0.0, 0.7));
+      float shadowAlpha = exp(-max(0.0, shSdf) * 0.72) * 0.36 * (1.0 - clamp(vFlash * 0.7, 0.0, 0.7)) * (1.0 - nearBokeh * 0.65);
       if (shadowAlpha < 0.01) discard;
       outColor = vec4(0.0, 0.0, 0.0, shadowAlpha);
       return;
     }
 
-    float alpha = 1.0 - smoothstep(-0.6, 0.65, sdf);
+    float alpha = 1.0 - smoothstep(-0.6 - nearBokeh * 1.4, feather, sdf);
+    alpha *= (1.0 - nearBokeh * 0.42);
     if (alpha < 0.01) discard;
 
     // 4-ścienny, fazowany szlif kryształu (chiseled crystal bevel)
@@ -436,60 +547,102 @@
     vec3 H1 = normalize(L1 + V);
     vec3 H2 = normalize(L2 + V);
 
+    float NdotV = max(0.02, dot(N, V));
     float diff1 = max(0.0, dot(N, L1));
     float diff2 = max(0.0, dot(N, L2));
     float specPow = uMaterial < 0.5 ? 28.0 : (uMaterial < 1.5 ? 18.0 : 38.0);
     float spec1 = pow(max(0.0, dot(N, H1)), specPow);
     float spec2 = pow(max(0.0, dot(N, H2)), 20.0);
-    float fresnel = pow(1.0 - max(0.0, dot(N, V)), 3.0);
+    float fresnel = pow(1.0 - NdotV, 3.0);
 
-    // Oddychający nurt płynnego złota w żyłach
-    float veinFlow = 0.80 + 0.34 * sin(vWorldPos.x * 0.013 + vWorldPos.y * 0.009 - uTime * 1.45);
+    // Oddychający nurt płynnego złota w żyłach (powolny rytm)
+    float veinFlow = 0.82 + 0.30 * sin(vWorldPos.x * 0.013 + vWorldPos.y * 0.009 - uTime * 1.15);
     float depthShade = 1.0 - clamp(vDepthZ / 260.0, -0.14, 0.22);
 
     vec3 col = vColor;
     // Subtelny gradient głębi po powierzchni fasetki
     float crownShade = 1.0 + ((-vLocal.x - vLocal.y) / max(1.0, vSize)) * 0.14;
-    col *= crownShade * depthShade * (0.72 + diff1 * 0.52 + diff2 * 0.16);
+    col *= crownShade * depthShade * (0.72 + diff1 * 0.50 + diff2 * 0.15);
 
     // Wewnętrzne krawędzie korony szlifu (micro-chamfer highlight)
     float innerRidge = exp(-pow(abs(-sdf - bevelWidth * 0.85) * 1.4, 2.0));
 
     if (uMaterial < 0.5) {
-      // Obsidian & Liquid Gold: anizotropowy metal + rzeźbiarskie płynące złoto
-      float brush = sin(vLocal.y * 2.5 + vLocal.x * 0.25 + seed * 6.28) * 0.015;
-      float metallic = mix(0.42, 1.35, accent);
-      col += mix(uSpotColor, uKintsugiColor, accent) * spec1 * (0.55 + metallic * 0.55 + spinEnergy * 0.45);
-      col += uHorizonGlow * spec2 * 0.22 * (0.4 + accent * 0.6);
-      col += uKintsugiColor * innerRidge * (0.04 + accent * 0.30 * veinFlow + spinEnergy * 0.14);
-      col += uHorizonGlow * fresnel * (0.14 + accent * 0.30);
-      // Delikatna, żywa emisja płynnego złota zasilająca FBO bloom
-      col += vColor * accent * (0.30 * veinFlow + spinEnergy * 0.26);
+      // Obsidian & 24k Brushed Gold: wąska irydescencja stali/grafitu + anizotropowe szczotkowane złoto
+      float brush = sin(vLocal.y * 2.6 + vLocal.x * 0.24 + seed * 6.28) * 0.015;
+      float grazing = smoothstep(0.42, 0.06, NdotV);
+      float dObs = mix(260.0, 340.0, 0.5 + 0.5 * sin(tiltX * 2.1 + tiltY * 1.7 + seed * 4.3));
+      vec3 obsFilm = thinFilmIridescence(NdotV, dObs, 1.38, 0.12);
+      // Opalizująca stal/grafit tylko na krawędziach
+      vec3 steelEdge = mix(vec3(0.42, 0.49, 0.56), obsFilm * vec3(0.70, 0.80, 0.88), 0.52);
+
+      // Baza styczna zgodna z obrotem szczotkowania 24k złota
+      vec3 T = normalize(vec3(vRotCS.x, vRotCS.y, -0.15));
+      vec3 B = normalize(cross(N, T));
+      float aSpec = clamp(anisoSpec(N, H1, T, B, 0.12, 0.58) * 0.12, 0.0, 1.65);
+      vec3 goldF0 = vec3(1.0, 0.86, 0.57);
+
+      col += mix(uSpotColor, goldF0, accent) * spec1 * (0.48 + accent * 0.62 + spinEnergy * 0.36);
+      col += goldF0 * aSpec * accent * (0.42 + 0.38 * veinFlow + spinEnergy * 0.25);
+      col += uHorizonGlow * spec2 * 0.20 * (0.4 + accent * 0.6);
+      col += steelEdge * grazing * (0.28 + edgeMask * 0.22) * (1.0 - accent * 0.45);
+      col += uKintsugiColor * innerRidge * (0.04 + accent * 0.28 * veinFlow + spinEnergy * 0.14);
+      col += uHorizonGlow * fresnel * (0.12 + accent * 0.28);
+      col += vColor * accent * (0.26 * veinFlow + spinEnergy * 0.24);
       col += vec3(brush);
     } else if (uMaterial < 1.5) {
-      // Alabaster, Terakota i Kintsugi: aksamitna ceramika + żywe złote szwy
+      // Ceramic Raku Glaze & Kintsugi: ciepłe SSS + patynowana irydescencja szkliwa + żarzące się szwy
       float grain = sin(vLocal.x * 3.2 + seed * 19.0) * cos(vLocal.y * 2.8 - seed * 11.0) * 0.016;
-      col += uSpotColor * spec1 * (0.26 + accent * 0.52);
+      float dRaku = 300.0 + 150.0 * sin(vLocal.x * 0.48 - vLocal.y * 0.36 + seed * 7.2 + tiltX);
+      vec3 rakuFilm = thinFilmIridescence(NdotV, dRaku, 1.42, 0.28);
+      vec3 patinaTint = mix(vec3(0.68, 0.52, 0.36), vec3(0.48, 0.56, 0.48), rakuFilm.g);
+
+      // Ciepłe podpowierzchniowe rozpraszanie (SSS wrap lighting)
+      float wrapDiff = max(0.0, (dot(N, L1) + 0.48) / 1.48);
+      float sssBack = pow(clamp(dot(-L1, N) * 0.5 + 0.5, 0.0, 1.0), 2.4) * (0.35 + edgeMask * 0.65);
+      col += vec3(0.46, 0.24, 0.14) * sssBack * 0.18 * (1.0 - accent * 0.4);
+      col *= (0.94 + wrapDiff * 0.10);
+
+      col += mix(uSpotColor, patinaTint, 0.38) * spec1 * (0.26 + accent * 0.48);
+      col += patinaTint * fresnel * (0.18 + edgeMask * 0.16);
       col += uKintsugiColor * spec2 * 0.14;
+
       float veinLine = smoothstep(0.56, 0.94, sin((vLocal.x * 0.88 - vLocal.y * 0.72) * 1.15 + seed * 9.0));
-      float goldPower = max(kintsugi, accent * 0.65 * veinFlow);
-      col += uKintsugiColor * (edgeMask * goldPower * 0.94 + veinLine * goldPower * 0.34);
-      col += uKintsugiColor * innerRidge * accent * 0.24 * veinFlow;
+      float microSeam = smoothstep(0.80, 0.98, sin((vLocal.x * 1.7 + vLocal.y * 1.4) + seed * 15.0));
+      float goldPower = max(kintsugi, accent * 0.68 * veinFlow);
+      col += uKintsugiColor * (edgeMask * goldPower * 0.96 + veinLine * goldPower * 0.36 + microSeam * goldPower * 0.22);
+      col += uKintsugiColor * innerRidge * accent * 0.26 * veinFlow;
       col += vColor * accent * 0.20 * veinFlow;
       col += vec3(grain);
     } else {
-      // Szafir i Srebrna Zorza: czysty kryształ z chłodną refrakcją i srebrnym połyskiem
+      // Aurora Polar Ice & Platinum: indygowo-petrolowo-szampańska dyspersja widmowa
       float innerCore = 1.0 - smoothstep(0.0, halfSize * 0.95, length(vLocal));
-      col += vColor * (0.22 + accent * 0.34 * veinFlow + spinEnergy * 0.18) * innerCore;
-      col += uSpotColor * spec1 * (0.72 + accent * 0.55 + spinEnergy * 0.40);
-      col += uKintsugiColor * spec2 * 0.32;
-      col += uKintsugiColor * fresnel * (0.30 + accent * 0.38);
-      col += uKintsugiColor * innerRidge * (0.12 + accent * 0.26);
-      alpha *= 0.94;
+      float dAurora = mix(380.0, 520.0, clamp(0.5 + 0.5 * sin(tiltY * 1.9 + spinEnergy * 2.4 + seed * 5.1), 0.0, 1.0));
+      vec3 iceFilm = thinFilmIridescence(NdotV, dAurora, 1.34, 0.55);
+      // Elegancka gradacja: głęboki indygo -> petrol -> zgaszony cyjan -> szampański błysk
+      vec3 deepIndigo = vec3(0.14, 0.22, 0.40);
+      vec3 petrol = vec3(0.18, 0.48, 0.56);
+      vec3 champagne = vec3(0.92, 0.88, 0.78);
+      vec3 spectral = mix(deepIndigo, petrol, smoothstep(0.2, 0.75, iceFilm.g));
+      spectral = mix(spectral, champagne, smoothstep(0.62, 0.96, spec1 + accent * 0.35 + fresnel * 0.25));
+
+      float dispMask = clamp(fresnel * 0.75 + spinEnergy * 0.35 + accent * 0.30, 0.0, 1.0);
+      col += vColor * (0.20 + accent * 0.30 * veinFlow + spinEnergy * 0.16) * innerCore;
+      col += mix(uSpotColor, champagne, 0.32) * spec1 * (0.68 + accent * 0.52 + spinEnergy * 0.36);
+      col += spectral * dispMask * (0.24 + edgeMask * 0.22);
+      col += uKintsugiColor * spec2 * 0.26;
+      col += uKintsugiColor * innerRidge * (0.10 + accent * 0.24);
+      alpha *= 0.93;
     }
 
     // Złote / świetliste krawędzie przy pękaniu i domknięciu
-    col += uKintsugiColor * edgeMask * kintsugi * 0.85;
+    col += uKintsugiColor * edgeMask * kintsugi * 0.84;
+
+    // Zwiewny połysk na krążku bokeh dla kryształów najbliżej kamery
+    if (nearBokeh > 0.01) {
+      float cocRim = exp(-pow(abs(sdf + 0.8) * 0.65, 2.0));
+      col += mix(uSpotColor, uHorizonGlow, 0.45) * cocRim * nearBokeh * 0.18;
+    }
 
     // Pseudo-AO w głębi kopca dla namacalnej masy warstw
     col *= 1.0 - depthAO * 0.38;
@@ -611,6 +764,7 @@
   uniform float uTime;
   uniform vec4 uShockwave; // originU, originV, radius, strength
   uniform vec2 uResolution;
+  uniform vec3 uGlintTint;
 
   vec3 acesFilm(vec3 x) {
     const float a = 2.51;
@@ -653,7 +807,22 @@
       scene = texture(uSceneTex, uv).rgb;
     }
     vec3 bloom = texture(uBloomTex, uv).rgb;
-    vec3 hdr = scene + bloom * uBloomStrength;
+
+    // Subtelny, oszczędny poziomy anamorphic glint na najjaśniejszych refleksach złota / platyny
+    float tx = 1.0 / max(256.0, uResolution.x * 0.25);
+    vec3 glintAcc = vec3(0.0);
+    float glintOffsets[6] = float[6](-11.0, -6.5, -3.0, 3.0, 6.5, 11.0);
+    float glintWeights[6] = float[6](0.10, 0.20, 0.32, 0.32, 0.20, 0.10);
+    for (int i = 0; i < 6; i++) {
+      vec2 gUv = vec2(clamp(uv.x + glintOffsets[i] * tx, 0.0, 1.0), uv.y);
+      vec3 gSample = texture(uBloomTex, gUv).rgb;
+      float gLum = dot(gSample, vec3(0.2126, 0.7152, 0.0722));
+      float gMask = smoothstep(0.42, 0.96, gLum);
+      glintAcc += gSample * gMask * glintWeights[i];
+    }
+    vec3 anamorphic = glintAcc * uGlintTint * 0.26;
+
+    vec3 hdr = scene + bloom * uBloomStrength + anamorphic;
 
     // Kinowe mapowanie tonalne ACES (zero przepalonych białych plam!)
     vec3 mapped = acesFilm(hdr * 1.06);
@@ -931,6 +1100,8 @@
           uGridRadius: gl.getUniformLocation(bgProg, 'uGridRadius'),
           uFormType: gl.getUniformLocation(bgProg, 'uFormType'),
           uLightPos: gl.getUniformLocation(bgProg, 'uLightPos'),
+          uAtmoEnergy: gl.getUniformLocation(bgProg, 'uAtmoEnergy'),
+          uSingularity: gl.getUniformLocation(bgProg, 'uSingularity'),
           uFloorBins: gl.getUniformLocation(bgProg, 'uFloorBins'),
         };
 
@@ -971,6 +1142,7 @@
           uTime: gl.getUniformLocation(compositeProg, 'uTime'),
           uShockwave: gl.getUniformLocation(compositeProg, 'uShockwave'),
           uResolution: gl.getUniformLocation(compositeProg, 'uResolution'),
+          uGlintTint: gl.getUniformLocation(compositeProg, 'uGlintTint'),
         };
 
         gl.enable(gl.BLEND);
@@ -1314,22 +1486,47 @@
           }
         }
 
-        // Agregacja odbicia kopca w 32 pasmach podłogi
+        // Agregacja odbicia w 32 pasmach bazaltowej podłogi:
+        // 1) leżący kopiec (silne, ostre odbicie), 2) przelatujące w powietrzu kryształy (szersze, łagodniejsze)
         const distFloor = floorY - (y + b.size * 0.5);
-        if (distFloor < 110 && distFloor > -16) {
+        if (distFloor > -16) {
           let bi = Math.floor(((x - layout.leftWallX) / span) * BIN_COUNT);
           if (bi < 0) bi = 0;
           else if (bi >= BIN_COUNT) bi = BIN_COUNT - 1;
-          const weight = (1 - Math.abs(distFloor) / 110) * (0.85 + acc * 0.75);
           const bo = bi * 4;
-          bins[bo] += r * weight;
-          bins[bo + 1] += g * weight;
-          bins[bo + 2] += bl * weight;
-          bins[bo + 3] += weight;
+          if (distFloor < 110) {
+            const weight = (1 - Math.abs(distFloor) / 110) * (0.85 + acc * 0.78);
+            bins[bo] += r * weight;
+            bins[bo + 1] += g * weight;
+            bins[bo + 2] += bl * weight;
+            bins[bo + 3] += weight;
+          } else if (distFloor < 420) {
+            // Szersze, miękkie odbicie wysokich kryształów zależne od wysokości i złota/akcentu
+            const hFade = (1 - (distFloor - 110) / 310);
+            const airW = hFade * hFade * (0.14 + acc * 0.34);
+            bins[bo] += r * airW * 0.6;
+            bins[bo + 1] += g * airW * 0.6;
+            bins[bo + 2] += bl * airW * 0.6;
+            bins[bo + 3] += airW * 0.6;
+            if (bi > 0) {
+              const bl0 = (bi - 1) * 4;
+              bins[bl0] += r * airW * 0.25;
+              bins[bl0 + 1] += g * airW * 0.25;
+              bins[bl0 + 2] += bl * airW * 0.25;
+              bins[bl0 + 3] += airW * 0.25;
+            }
+            if (bi < BIN_COUNT - 1) {
+              const br0 = (bi + 1) * 4;
+              bins[br0] += r * airW * 0.25;
+              bins[br0 + 1] += g * airW * 0.25;
+              bins[br0 + 2] += bl * airW * 0.25;
+              bins[br0 + 3] += airW * 0.25;
+            }
+          }
         }
       }
 
-      // Dodaj aktywne mikro-iskry do bufora addytywnego
+      // Dodaj aktywne mikro-iskry do bufora addytywnego oraz do odbicia na bazalcie
       const sp = state.sparks;
       if (sp && sp.count > 0) {
         for (let i = 0; i < sp.count && trailCount < MAX_TRAILS; i++) {
@@ -1340,16 +1537,31 @@
           const col = isFlash ? flashRgb : kintsugiRgb;
           const alpha = Math.min(0.98, Math.pow(lifeT, 0.75) * 0.92);
           const wPx = sp.size[i] * (0.65 + lifeT * 0.85);
+          const sx = sp.x[i];
+          const sy = sp.y[i];
           const to = trailCount * TRAIL_FLOATS_PER_INSTANCE;
-          trails[to] = sp.x[i];
-          trails[to + 1] = sp.y[i];
-          trails[to + 2] = sp.x[i];
-          trails[to + 3] = sp.y[i];
+          trails[to] = sx;
+          trails[to + 1] = sy;
+          trails[to + 2] = sx;
+          trails[to + 3] = sy;
           trails[to + 4] = col[0];
           trails[to + 5] = col[1];
           trails[to + 6] = col[2];
           trails[to + 7] = Math.round(wPx * 20) + alpha;
           trailCount++;
+
+          const sDistFloor = floorY - sy;
+          if (sDistFloor > -10 && sDistFloor < 280) {
+            let sbi = Math.floor(((sx - layout.leftWallX) / span) * BIN_COUNT);
+            if (sbi < 0) sbi = 0;
+            else if (sbi >= BIN_COUNT) sbi = BIN_COUNT - 1;
+            const sw = (1 - Math.max(0, sDistFloor) / 280) * lifeT * 0.42;
+            const sbo = sbi * 4;
+            bins[sbo] += col[0] * sw;
+            bins[sbo + 1] += col[1] * sw;
+            bins[sbo + 2] += col[2] * sw;
+            bins[sbo + 3] += sw;
+          }
         }
       }
 
@@ -1425,6 +1637,15 @@
       gl.uniform1f(this.bgLoc.uGridRadius, Math.max(layout.gridWidth, layout.gridHeight) * 0.9);
       gl.uniform1f(this.bgLoc.uFormType, state.sculptureForm || 0);
       gl.uniform2f(this.bgLoc.uLightPos, this._lightX, this._lightY);
+      gl.uniform1f(this.bgLoc.uAtmoEnergy, atmoEnergy);
+      const sing = state.singularity;
+      gl.uniform4f(
+        this.bgLoc.uSingularity,
+        sing && sing.active ? sing.x : state.width * 0.5,
+        sing && sing.active ? sing.y : state.height * 0.5,
+        sing && sing.active ? (sing.radius || 180) : 180,
+        sing && sing.active && sing.strength > 0.001 ? sing.strength : 0.0
+      );
       gl.uniform4fv(this.bgLoc.uFloorBins, bins);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -1538,6 +1759,10 @@
         sw && sw.active ? sw.strength : 0.0
       );
       gl.uniform2f(this.compositeLoc.uResolution, state.width, state.height);
+      const glintR = theme.material === 'glass' ? 0.86 : 1.0;
+      const glintG = theme.material === 'glass' ? 0.90 : (theme.material === 'ceramic' ? 0.82 : 0.86);
+      const glintB = theme.material === 'glass' ? 0.96 : (theme.material === 'ceramic' ? 0.62 : 0.60);
+      gl.uniform3f(this.compositeLoc.uGlintTint, glintR, glintG, glintB);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.BLEND);

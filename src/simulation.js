@@ -66,6 +66,9 @@
       this.onPhaseChange = typeof options.onPhaseChange === 'function' ? options.onPhaseChange : null;
       this.onDefragComplete = typeof options.onDefragComplete === 'function' ? options.onDefragComplete : null;
       this.onSandBrush = typeof options.onSandBrush === 'function' ? options.onSandBrush : null;
+      this.onHoverRipple = typeof options.onHoverRipple === 'function' ? options.onHoverRipple : null;
+      this.onSingularityUpdate =
+        typeof options.onSingularityUpdate === 'function' ? options.onSingularityUpdate : null;
 
       this.width = Math.max(options.width || 1280, 320);
       this.height = Math.max(options.height || 720, 320);
@@ -93,7 +96,7 @@
       this.restIdleTimer = 0;
       this.restExtraDuration = 0;
       this.forcedDefragMode = null;
-      this.sculptureForm = 0; // 0=Monolit, 1=Zaćmienie, 2=Spirala Fibonacciego, 3=Diament
+      this.sculptureForm = 0; // 0=Monolit, 1=Zaćmienie, 2=Spirala Fibonacciego, 3=Diament, 4=Wstęga Möbiusa/Torus, 5=Świątynny Łuk/Mandala
       this.forcedForm = null;
       this.formVersion = 0;
       this.shockwave = { active: false, u: 0.5, v: 0.45, radius: 0, strength: 0 };
@@ -104,6 +107,28 @@
       this.hoverX = 0;
       this.hoverY = 0;
       this.hoverActive = false;
+      this._hoverChimeCooldown = 0;
+      this._lastHoverChimeX = 0;
+      this._lastHoverChimeY = 0;
+
+      // Grawitacyjna osobliwość (Long-Press / Hold w REST/FALL)
+      this.singularity = {
+        active: false,
+        x: this.width * 0.5,
+        y: this.height * 0.5,
+        strength: 0,
+        radius: 165,
+        holdTime: 0,
+      };
+      this._singularityStateOut = {
+        active: false,
+        x: 0,
+        y: 0,
+        strength: 0,
+        radius: 0,
+      };
+      this._singularityAudioTimer = 0;
+      this._singularitySparkTimer = 0;
 
       // Zero-GC pula mikro-iskier (ring buffer)
       this.maxSparks = MAX_SPARKS;
@@ -263,8 +288,8 @@
       this.phase = PHASES.ORDER;
       this.phaseTime = 0;
       this.settleTimer = 0;
-      this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 4;
-      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 4;
+      this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 5;
+      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 6;
       this._assignSculptureTargets(nextForm, false);
       this.scannerPos = -1;
       this.scannerAlpha = 0;
@@ -275,6 +300,9 @@
       this.resonanceOrigin = { u: 0.5, v: 0.5, radial: false };
       this.shockwave.active = false;
       this.shockwave.strength = 0;
+      this.singularity.active = false;
+      this.singularity.strength = 0;
+      this.singularity.holdTime = 0;
       this.restDisturbed = false;
       this.restIdleTimer = 0;
       this.restExtraDuration = 0;
@@ -284,18 +312,22 @@
     }
 
     _assignSculptureTargets(formIndex, snapPositions) {
-      const form = ((formIndex | 0) % 4 + 4) % 4;
+      const form = ((formIndex | 0) % 6 + 6) % 6;
       this.sculptureForm = form;
       this.formVersion += 1;
 
       const blocks = this.blocks;
       const count = blocks.length;
-      const { cols, rows, blockSize, gap, gridLeft, gridTop, gridWidth, gridHeight, gridCenterX, gridCenterY, floorY } = this.layout;
+      const { cols, rows, blockSize, gap, gridLeft, gridTop, gridWidth, gridCenterX, floorY, leftWallX, rightWallX } = this.layout;
+      const minX = Math.max(leftWallX + blockSize * 1.5, blockSize * 2);
+      const maxX = Math.min(rightWallX - blockSize * 1.5, this.width - blockSize * 2);
       const minY = gridTop;
       const maxY = Math.max(minY + 80, floorY - blockSize * 4.5);
-      const availH = maxY - minY;
+      const availW = Math.max(80, maxX - minX);
+      const availH = Math.max(80, maxY - minY);
+      const safeCenterX = (minX + maxX) * 0.5;
       const safeCenterY = minY + availH * 0.48;
-      const maxR = Math.min(gridWidth * 0.46, availH * 0.46);
+      const maxR = Math.min(gridWidth * 0.46, availW * 0.46, availH * 0.46);
 
       if (form === 0) {
         // Forma 0: Monolit (klasyczna tafla z reliefem 3D)
@@ -305,9 +337,9 @@
           const v = rows > 1 ? b.row / (rows - 1) : 0.5;
           b.u = u;
           b.v = v;
-          b.targetX = gridLeft + b.col * (blockSize + gap) + blockSize * 0.5;
-          b.targetY = gridTop + b.row * (blockSize + gap) + blockSize * 0.5;
-          b.targetZ = 0;
+          b.targetX = clamp(gridLeft + b.col * (blockSize + gap) + blockSize * 0.5, minX, maxX);
+          b.targetY = clamp(gridTop + b.row * (blockSize + gap) + blockSize * 0.5, minY, maxY);
+          b.targetZ = Math.sin(u * Math.PI) * Math.sin(v * Math.PI) * 5;
           b.targetAngle = 0;
         }
       } else if (form === 1) {
@@ -334,14 +366,14 @@
           for (let k = 0; k < ringCount; k++) {
             const b = blocks[assigned++];
             const theta = (k / ringCount) * Math.PI * 2 + phaseShift;
-            const tx = gridCenterX + Math.cos(theta) * radius;
+            const tx = clamp(safeCenterX + Math.cos(theta) * radius, minX, maxX);
             const ty = clamp(safeCenterY + Math.sin(theta) * radius, minY, maxY);
             b.targetX = tx;
             b.targetY = ty;
-            b.targetZ = Math.sin(theta * 2.0 + r * 0.5) * 6;
+            b.targetZ = Math.sin(theta * 2.0 + r * 0.5) * 8;
             b.targetAngle = theta;
-            b.u = clamp((tx - (gridCenterX - maxR)) / (2 * maxR), 0, 1);
-            b.v = clamp((ty - (safeCenterY - maxR)) / (2 * maxR), 0, 1);
+            b.u = clamp((tx - (safeCenterX - maxR)) / Math.max(1, 2 * maxR), 0, 1);
+            b.v = clamp((ty - (safeCenterY - maxR)) / Math.max(1, 2 * maxR), 0, 1);
           }
         }
       } else if (form === 2) {
@@ -352,19 +384,19 @@
           const t = (i + 0.5) / count;
           const radius = maxR * 0.98 * Math.sqrt(t);
           const theta = i * GOLDEN_ANGLE;
-          const tx = gridCenterX + Math.cos(theta) * radius;
+          const tx = clamp(safeCenterX + Math.cos(theta) * radius, minX, maxX);
           const ty = clamp(safeCenterY + Math.sin(theta) * radius, minY, maxY);
           b.targetX = tx;
           b.targetY = ty;
-          b.targetZ = (1 - t) * 18 - 6;
+          b.targetZ = (1 - t) * 20 - 8;
           b.targetAngle = theta + Math.PI * 0.25;
-          b.u = clamp((tx - (gridCenterX - maxR)) / (2 * maxR), 0, 1);
-          b.v = clamp((ty - (safeCenterY - maxR)) / (2 * maxR), 0, 1);
+          b.u = clamp((tx - (safeCenterX - maxR)) / Math.max(1, 2 * maxR), 0, 1);
+          b.v = clamp((ty - (safeCenterY - maxR)) / Math.max(1, 2 * maxR), 0, 1);
         }
-      } else {
+      } else if (form === 3) {
         // Forma 3: Kryształowy Diament (zagnieżdżony architektoniczny romb)
-        const rx = Math.min(gridWidth * 0.44, maxR * 1.08);
-        const ry = Math.min(availH * 0.47, maxR * 0.99);
+        const rx = Math.min(availW * 0.44, maxR * 1.08);
+        const ry = Math.min(availH * 0.46, maxR * 0.99);
         let assigned = 0;
         const maxLayers = 32;
         const layerCounts = new Int32Array(maxLayers);
@@ -393,14 +425,127 @@
             else if (side === 1) { nx = 1 - f; ny = f; }
             else if (side === 2) { nx = -f; ny = 1 - f; }
             else { nx = -1 + f; ny = -f; }
-            const tx = gridCenterX + nx * rx * scale;
+            const tx = clamp(safeCenterX + nx * rx * scale, minX, maxX);
             const ty = clamp(safeCenterY + ny * ry * scale, minY, maxY);
             b.targetX = tx;
             b.targetY = ty;
-            b.targetZ = (1 - scale) * 20 - 8;
+            b.targetZ = (1 - scale) * 22 - 8;
             b.targetAngle = Math.PI * 0.25;
-            b.u = clamp((tx - (gridCenterX - rx)) / Math.max(1, 2 * rx), 0, 1);
+            b.u = clamp((tx - (safeCenterX - rx)) / Math.max(1, 2 * rx), 0, 1);
             b.v = clamp((ty - (safeCenterY - ry)) / Math.max(1, 2 * ry), 0, 1);
+          }
+        }
+      } else if (form === 4) {
+        // Forma 4: Wstęga Möbiusa / Węzeł Torusa 3D (p=2, q=3)
+        // Wielowarstwowa wstęga rzeźbiarska z przeplataniem warstw głębi Z i kątami stycznymi
+        const strands = 9;
+        const perStrand = Math.ceil(count / strands);
+        const knotRx = Math.min(availW * 0.43, maxR * 1.18);
+        const knotRy = Math.min(availH * 0.41, maxR * 0.88);
+        const tubeR = 0.34;
+        const baseR = 0.66;
+        const tilt = 0.38;
+        const cosTilt = Math.cos(tilt);
+        const sinTilt = Math.sin(tilt);
+        const normScale = 1.0 / (baseR + tubeR + 0.14);
+
+        for (let i = 0; i < count; i++) {
+          const b = blocks[i];
+          const strandIdx = i % strands;
+          const stepIdx = (i / strands) | 0;
+          const sFrac = strands > 1 ? (strandIdx / (strands - 1)) * 2 - 1 : 0; // -1..1 szerokość wstęgi
+          const t = (stepIdx / Math.max(1, perStrand)) * Math.PI * 2 + strandIdx * 0.015;
+
+          const p = 2;
+          const q = 3;
+          const rMod = baseR + tubeR * Math.cos(q * t);
+          const kx = rMod * Math.cos(p * t);
+          const ky = rMod * Math.sin(p * t);
+          const kz = tubeR * Math.sin(q * t) * 1.15;
+
+          // Pochodna styczna wzdłuż węzła dla orientacji fasetek i szerokości wstęgi
+          const eps = 0.02;
+          const rMod2 = baseR + tubeR * Math.cos(q * (t + eps));
+          const kx2 = rMod2 * Math.cos(p * (t + eps));
+          const ky2 = rMod2 * Math.sin(p * (t + eps));
+          const kz2 = tubeR * Math.sin(q * (t + eps)) * 1.15;
+
+          // Rzut 3/4 (lekki przechył osi X dla ekspozycji warstw głębi)
+          const py = ky * cosTilt - kz * sinTilt;
+          const pz = ky * sinTilt + kz * cosTilt;
+          const py2 = ky2 * cosTilt - kz2 * sinTilt;
+
+          const dx = kx2 - kx;
+          const dy = py2 - py;
+          const dLen = Math.max(0.0001, Math.hypot(dx, dy));
+          const nx = -dy / dLen;
+          const ny = dx / dLen;
+
+          // Skręt Möbiusa wzdłuż szerokości wstęgi
+          const twist = Math.cos(t * 1.5);
+          const ribbonWidth = 0.135;
+          const ox = nx * sFrac * ribbonWidth * (0.48 + 0.52 * Math.abs(twist));
+          const oy = ny * sFrac * ribbonWidth * (0.48 + 0.52 * Math.abs(twist));
+          const oz = Math.sin(t * 1.5) * sFrac * 0.22;
+
+          const tx = clamp(safeCenterX + (kx + ox) * normScale * knotRx, minX, maxX);
+          const ty = clamp(safeCenterY + (py + oy) * normScale * knotRy, minY, maxY);
+
+          b.targetX = tx;
+          b.targetY = ty;
+          b.targetZ = (pz + oz) * 34;
+          b.targetAngle = Math.atan2(dy, dx);
+          b.u = clamp((tx - (safeCenterX - knotRx)) / Math.max(1, 2 * knotRx), 0, 1);
+          b.v = clamp((ty - (safeCenterY - knotRy)) / Math.max(1, 2 * knotRy), 0, 1);
+        }
+      } else {
+        // Forma 5: Świątynny Łuk / Sakralna Mandala (koncentryczna rozeta z warstwowym reliefem Z)
+        const numRings = 11;
+        let weightSum = 0;
+        const ringWeights = new Float32Array(numRings);
+        for (let r = 0; r < numRings; r++) {
+          ringWeights[r] = 0.22 + (r / (numRings - 1)) * 1.4;
+          weightSum += ringWeights[r];
+        }
+
+        const petals = 12;
+        const maxMandalaR = maxR * 0.99;
+        let assigned = 0;
+
+        for (let r = 0; r < numRings && assigned < count; r++) {
+          const isLast = r === numRings - 1;
+          let ringCount = isLast ? count - assigned : Math.max(8, Math.round((ringWeights[r] / weightSum) * count));
+          if (assigned + ringCount > count) ringCount = count - assigned;
+
+          const ringFrac = numRings > 1 ? r / (numRings - 1) : 0;
+          const baseRad = maxMandalaR * (0.14 + ringFrac * 0.82);
+          const petalAmp =
+            r === 0 || r === numRings - 1
+              ? 0.0
+              : (r % 2 === 0 ? 0.09 : 0.065) * Math.sin(ringFrac * Math.PI);
+          const phaseShift = r % 2 === 0 ? 0 : Math.PI / petals;
+          const layerZ = (r % 2 === 0 ? 1 : -1) * (10 + (1 - ringFrac) * 12);
+
+          for (let k = 0; k < ringCount; k++) {
+            const b = blocks[assigned++];
+            const theta = (k / ringCount) * Math.PI * 2 + phaseShift;
+            const lobe = Math.cos(theta * petals) * petalAmp;
+            const archBoost = 1.0 + lobe;
+            const rad = baseRad * archBoost;
+
+            // Subtelne wyciągnięcie sakralnego łuku ku górze
+            const rx = Math.cos(theta) * rad;
+            const ry = Math.sin(theta) * rad * (0.94 + (theta > Math.PI ? 0.06 : 0));
+
+            const tx = clamp(safeCenterX + rx, minX, maxX);
+            const ty = clamp(safeCenterY + ry, minY, maxY);
+
+            b.targetX = tx;
+            b.targetY = ty;
+            b.targetZ = layerZ + Math.cos(theta * petals) * 8;
+            b.targetAngle = theta + (r % 2 === 0 ? Math.PI * 0.5 : 0);
+            b.u = clamp((tx - (safeCenterX - maxMandalaR)) / Math.max(1, 2 * maxMandalaR), 0, 1);
+            b.v = clamp((ty - (safeCenterY - maxMandalaR)) / Math.max(1, 2 * maxMandalaR), 0, 1);
           }
         }
       }
@@ -861,11 +1006,14 @@
       this.completeSweep = -1;
       this.resonanceWave = -1;
       this.defragCompleteFired = false;
-      this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 4;
-      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 4;
+      this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 5;
+      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 6;
       this._assignSculptureTargets(nextForm, false);
       this.scannerPos = -1;
       this.scannerAlpha = 0;
+      this.singularity.active = false;
+      this.singularity.strength = 0;
+      this.singularity.holdTime = 0;
       this.restDisturbed = false;
       this.restIdleTimer = 0;
       this.restExtraDuration = 0;
@@ -938,7 +1086,7 @@
           liftHeight = 14 + heightFromFloor * 26 + pseudoRandom(seed) * 16;
           liftDriftX = (pseudoRandom(seed + 2.1) - 0.5) * 22;
           duration = 0.88;
-        } else {
+        } else if (mode === 3) {
           // Tryb 3: Złota Spirala / Fala Harmoniczna od środka na zewnątrz
           const du = b.u - 0.5;
           const dv = b.v - 0.5;
@@ -952,6 +1100,14 @@
           liftHeight = 16 + heightFromFloor * 26 + pseudoRandom(seed) * 16;
           liftDriftX = (pseudoRandom(seed + 2.1) - 0.5) * 20;
           duration = 0.94;
+        } else {
+          // Tryb 4: Bezdywergencyjny prąd Curl-Noise / Vortex (jedwabiste unoszenie jak tusz w wodzie)
+          const waveX = Math.sin(b.u * Math.PI * 2.0 + b.v * 1.6) * 0.14;
+          const swirl = (1 - b.v) * 0.42 + Math.abs(b.u - 0.5) * 0.42;
+          delay = leadIn + clamp(swirl + waveX + pseudoRandom(seed + 9.3) * 0.16, 0, 1) * 2.55;
+          liftHeight = 20 + heightFromFloor * 28 + pseudoRandom(seed) * 16;
+          liftDriftX = (pseudoRandom(seed + 2.1) - 0.5) * 24;
+          duration = 1.12;
         }
 
         // Punkt startowy lotu = dokładnie pozycja lewitacji w chwili `delay`
@@ -1006,6 +1162,9 @@
           delay,
           duration,
           snapped: false,
+          curlPhase: pseudoRandom(seed + 15.3) * Math.PI * 2,
+          curlAmpX: 34 + pseudoRandom(seed + 17.1) * 44,
+          curlAmpY: 22 + pseudoRandom(seed + 19.7) * 28,
         };
       }
 
@@ -1068,9 +1227,114 @@
       this.atmosphereEnergy += (clamp(targetAtmo, 0, 1) - this.atmosphereEnergy) * Math.min(1, dt * 3.5);
     }
 
+    _stepSingularity(dt) {
+      const s = this.singularity;
+      const inValidPhase = this.phase === PHASES.REST || this.phase === PHASES.FALL;
+
+      if (!inValidPhase && (s.active || s.strength > 0)) {
+        const wasActive = s.active;
+        s.active = false;
+        s.strength = Math.max(0, s.strength - dt * 4.5);
+        s.holdTime = 0;
+        if (wasActive && this.onSingularityUpdate) {
+          this.onSingularityUpdate(false, 0, clamp((s.x / Math.max(1, this.width)) * 2 - 1, -0.75, 0.75));
+        }
+        return;
+      }
+
+      if (s.active) {
+        s.strength = Math.min(1, s.strength + dt * 2.8);
+        s.holdTime += dt;
+        if (this.phase === PHASES.REST) {
+          this.restDisturbed = true;
+          this.restIdleTimer = 0;
+          const desiredExtra = Math.max(this.restExtraDuration, this.phaseTime + 1.5 - this.config.restDuration);
+          this.restExtraDuration = Math.min(18.0, desiredExtra);
+        }
+      } else {
+        s.strength = Math.max(0, s.strength - dt * 3.4);
+      }
+
+      if (!s.active || s.strength <= 0.01) return;
+
+      const blocks = this.blocks;
+      const count = blocks.length;
+      const radius = s.radius;
+      const radiusSq = radius * radius;
+      const rMin = Math.max(this.layout.blockSize * 2.5, 28);
+      const sx = s.x;
+      const sy = s.y;
+      const str = s.strength;
+      const t = this.elapsedTime;
+
+      for (let i = 0; i < count; i++) {
+        const b = blocks[i];
+        if (this.phase === PHASES.FALL && !b.released) continue;
+        const dx = b.x - sx;
+        const dy = b.y - sy;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= radiusSq) continue;
+
+        const dist = Math.max(1.0, Math.sqrt(distSq));
+        const norm = 1 - dist / radius;
+        const falloff = norm * norm;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        // Składowa styczna (swirl) — powolny, elegancki wir keplerowski
+        const tx = -ny;
+        const ty = nx;
+
+        // Miękka sprężyna promieniowa: odpychanie wewnątrz rMin (brak kolapsu), przyciąganie na zewnątrz
+        const radialEquil = dist < rMin ? (rMin - dist) * 18.0 : -Math.min(dist - rMin, 110) * 4.4;
+        const swirlSpeed = (290 + 180 * norm) * str;
+
+        b.vx += (nx * radialEquil * str + tx * swirlSpeed) * falloff * dt;
+        b.vy += (ny * radialEquil * str + ty * swirlSpeed) * falloff * dt;
+        // Delikatne tłumienie prędkości, by orbita była jedwabista i stabilna
+        const damp = Math.pow(0.86, falloff * dt * 60 * 0.25);
+        b.vx *= damp;
+        b.vy *= damp;
+
+        // Miękka orbita w osi Z (głębia 3D wokół osobliwości)
+        const targetZ = Math.sin(Math.atan2(dy, dx) + t * 1.4 + b.seed * 6.28) * 32 * falloff * str;
+        b.vz += (targetZ - b.z) * 5.2 * dt;
+        b.angVel += 2.6 * falloff * str * dt;
+        b.kintsugi = Math.max(b.kintsugi, falloff * str * 0.68);
+        b.snapPulse = Math.max(b.snapPulse, falloff * str * 0.28);
+      }
+
+      // Rzadkie subtelne iskry na pierścieniu akrecyjnym
+      this._singularitySparkTimer += dt;
+      if (this._singularitySparkTimer >= 0.085) {
+        this._singularitySparkTimer = 0;
+        const ang = Math.random() * Math.PI * 2;
+        const sparkR = rMin * (0.9 + Math.random() * 1.6);
+        this._emitSpark(
+          sx + Math.cos(ang) * sparkR,
+          sy + Math.sin(ang) * sparkR,
+          -Math.sin(ang) * 58,
+          Math.cos(ang) * 58 - 10,
+          0.55 + Math.random() * 0.45,
+          1.6 + Math.random() * 1.9,
+          Math.random() < 0.5 ? 1 : 0
+        );
+      }
+
+      // Throttled audio callback
+      this._singularityAudioTimer += dt;
+      if (this._singularityAudioTimer >= 0.075 && this.onSingularityUpdate) {
+        this._singularityAudioTimer = 0;
+        const panX = clamp((sx / Math.max(1, this.width)) * 2 - 1, -0.75, 0.75);
+        this.onSingularityUpdate(true, str, panX);
+      }
+    }
+
     _stepFixed(dt) {
       this.elapsedTime += dt;
       this.phaseTime += dt;
+      if (this._hoverChimeCooldown > 0) {
+        this._hoverChimeCooldown = Math.max(0, this._hoverChimeCooldown - dt);
+      }
 
       for (let i = 0; i < this.blocks.length; i++) {
         const b = this.blocks[i];
@@ -1082,6 +1346,7 @@
       }
 
       this._stepSparks(dt);
+      this._stepSingularity(dt);
 
       if (this.resonanceWave >= 0) {
         this.resonanceWave += dt * 1.15;
@@ -1294,9 +1559,32 @@
             const rawT = local / d.duration;
             const t = easeInOutCubic(rawT);
             const mt = 1 - t;
-            b.x = mt * mt * d.startX + 2 * mt * t * d.ctrlX + t * t * d.endX;
-            b.y = mt * mt * d.startY + 2 * mt * t * d.ctrlY + t * t * d.endY;
-            b.z = d.startZ * (1 - t) + d.endZ * t + Math.sin(rawT * Math.PI) * d.zArc;
+            let bx = mt * mt * d.startX + 2 * mt * t * d.ctrlX + t * t * d.endX;
+            let by = mt * mt * d.startY + 2 * mt * t * d.ctrlY + t * t * d.endY;
+            let bz = d.startZ * (1 - t) + d.endZ * t + Math.sin(rawT * Math.PI) * d.zArc;
+
+            if (this.defragMode === 4) {
+              // Bezdywergencyjny przepływ Curl-Noise (analityczne pochodne funkcji prądu ψ)
+              const env = Math.sin(rawT * Math.PI) * (1 - rawT * 0.35);
+              const nx = bx * 0.0042 + this.elapsedTime * 0.45;
+              const ny = by * 0.0042 - this.elapsedTime * 0.32;
+              const ph = d.curlPhase;
+              const flowX = Math.cos(ny * 2.1 + ph) * 0.65 + Math.cos(nx * 1.4 - ny * 1.7 + ph * 0.5) * 0.35;
+              const flowY = -Math.sin(nx * 2.1 - ph) * 0.65 - Math.sin(nx * 1.4 - ny * 1.7 + ph * 0.5) * 0.35;
+              bx += flowX * env * d.curlAmpX;
+              by += flowY * env * d.curlAmpY;
+              bz += Math.sin(nx * 1.6 + ny * 1.9 + ph) * env * 28;
+              // Bezpieczne ściany poziome
+              const half = b.size * 0.5;
+              bx = clamp(bx, this.layout.leftWallX + half, this.layout.rightWallX - half);
+              // Twarda gwarancja matematyczna: zero przelotu ponad min(startY, endY)
+              const minAllowedY = Math.min(d.startY, d.endY);
+              if (by < minAllowedY) by = minAllowedY;
+            }
+
+            b.x = bx;
+            b.y = by;
+            b.z = bz;
             const angleT = Math.min(1, t * 1.15);
             b.angle = d.startAngle + d.angleDelta * (0.22 + 0.78 * angleT);
             b.tiltX = Math.sin(rawT * Math.PI) * (0.85 + b.seed * 0.65);
@@ -1499,10 +1787,109 @@
 
     setHoverPointer(x, y, active) {
       this.hoverActive = Boolean(active);
-      if (this.hoverActive) {
-        this.hoverX = x;
-        this.hoverY = y;
+      if (!this.hoverActive) return;
+
+      this.hoverX = x;
+      this.hoverY = y;
+
+      if (this.phase === PHASES.ORDER && !this.paused && this.onHoverRipple && this._hoverChimeCooldown <= 0) {
+        const moveDist = Math.hypot(x - this._lastHoverChimeX, y - this._lastHoverChimeY);
+        if (moveDist > 12) {
+          this._lastHoverChimeX = x;
+          this._lastHoverChimeY = y;
+          this._hoverChimeCooldown = 0.15;
+          const u = clamp((x - this.layout.gridLeft) / Math.max(1, this.layout.gridWidth), 0, 1);
+          const v = clamp((y - this.layout.gridTop) / Math.max(1, this.layout.gridHeight), 0, 1);
+          const panX = clamp((x / Math.max(1, this.width)) * 2 - 1, -0.75, 0.75);
+          const intensity = clamp(moveDist / 90, 0.22, 0.9);
+          this.onHoverRipple(intensity, panX, u, v);
+        }
       }
+    }
+
+    setSingularityHold(x, y, active) {
+      const s = this.singularity;
+      const clampedX = clamp(typeof x === 'number' ? x : s.x, 12, Math.max(12, this.width - 12));
+      const clampedY = clamp(typeof y === 'number' ? y : s.y, 12, Math.max(12, this.height - 12));
+
+      if (active) {
+        if (this.paused || (this.phase !== PHASES.REST && this.phase !== PHASES.FALL)) {
+          return false;
+        }
+        const wasActive = s.active;
+        s.active = true;
+        s.x = clampedX;
+        s.y = clampedY;
+        s.radius = clamp(this.layout.blockSize * 12.5, 115, 215);
+        if (!wasActive) {
+          s.holdTime = 0;
+          s.strength = Math.max(s.strength, 0.18);
+          if (this.phase === PHASES.REST) {
+            this.restDisturbed = true;
+            this.restIdleTimer = 0;
+            this.restExtraDuration = Math.max(
+              this.restExtraDuration,
+              Math.min(18.0, this.phaseTime + 1.8 - this.config.restDuration)
+            );
+          }
+          if (this.onSingularityUpdate) {
+            const panX = clamp((s.x / Math.max(1, this.width)) * 2 - 1, -0.75, 0.75);
+            this.onSingularityUpdate(true, s.strength, panX);
+          }
+        }
+        return true;
+      }
+
+      if (s.active) {
+        const releaseStrength = Math.max(0.45, s.strength);
+        const rx = s.x;
+        const ry = s.y;
+        const rad = s.radius;
+        s.active = false;
+        s.holdTime = 0;
+
+        // Miękkie uwolnienie falą radialną + triggerShockwave
+        const radSq = rad * rad;
+        for (let i = 0; i < this.blocks.length; i++) {
+          const b = this.blocks[i];
+          if (this.phase === PHASES.FALL && !b.released) continue;
+          const dx = b.x - rx;
+          const dy = b.y - ry;
+          const dSq = dx * dx + dy * dy;
+          if (dSq >= radSq) continue;
+          const dist = Math.max(1, Math.sqrt(dSq));
+          const f = 1 - dist / rad;
+          const push = (145 + 165 * releaseStrength) * f * f;
+          b.vx += (dx / dist) * push;
+          b.vy += (dy / dist) * push * 0.75 - 42 * f;
+          b.angVel += (Math.random() - 0.5) * 4.5 * f;
+          b.kintsugi = Math.max(b.kintsugi, 0.85 * f);
+        }
+
+        this.triggerShockwave(rx / Math.max(1, this.width), ry / Math.max(1, this.height), 0.72 + releaseStrength * 0.28);
+
+        for (let k = 0; k < 18; k++) {
+          const ang = (k / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+          const spd = 70 + Math.random() * 145;
+          this._emitSpark(
+            rx,
+            ry,
+            Math.cos(ang) * spd,
+            Math.sin(ang) * spd - 16,
+            0.55 + Math.random() * 0.55,
+            1.8 + Math.random() * 2.2,
+            k % 2 === 0 ? 1 : 0
+          );
+        }
+
+        if (this.onSingularityUpdate) {
+          const panX = clamp((rx / Math.max(1, this.width)) * 2 - 1, -0.75, 0.75);
+          this.onSingularityUpdate(false, 0, panX);
+        }
+        return true;
+      }
+
+      return false;
     }
 
     setDefragMode(mode) {
@@ -1510,7 +1897,7 @@
         this.forcedDefragMode = null;
         return;
       }
-      const m = ((mode | 0) % 4 + 4) % 4;
+      const m = ((mode | 0) % 5 + 5) % 5;
       this.forcedDefragMode = m;
       this.defragMode = m;
     }
@@ -1520,7 +1907,7 @@
         this.forcedForm = null;
         return this.sculptureForm;
       }
-      const f = ((formIndex | 0) % 4 + 4) % 4;
+      const f = ((formIndex | 0) % 6 + 6) % 6;
       this.forcedForm = f;
       const snap = this.phase === PHASES.ORDER;
       this._assignSculptureTargets(f, snap);
@@ -1535,6 +1922,13 @@
     }
 
     getState() {
+      const sOut = this._singularityStateOut;
+      sOut.active = this.singularity.active || this.singularity.strength > 0.01;
+      sOut.x = this.singularity.x;
+      sOut.y = this.singularity.y;
+      sOut.strength = this.singularity.strength;
+      sOut.radius = this.singularity.radius;
+
       return {
         phase: this.phase,
         phaseTime: this.phaseTime,
@@ -1548,6 +1942,7 @@
         sculptureForm: this.sculptureForm,
         formVersion: this.formVersion,
         shockwave: this.shockwave,
+        singularity: sOut,
         scannerPos: this.scannerPos,
         scannerAlpha: this.scannerAlpha,
         cycleCount: this.cycleCount,

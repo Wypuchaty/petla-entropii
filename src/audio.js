@@ -1,14 +1,38 @@
 (function () {
   const root = (window.EntropyLoop = window.EntropyLoop || {});
 
-  const MASTER_LEVEL = 0.24;
+  const MASTER_LEVEL = 0.22;
   const IMPACT_COOLDOWN_MS = 45;
   const SNAP_COOLDOWN_MS = 68;
   const BRUSH_COOLDOWN_MS = 52;
+  const HOVER_CHIME_COOLDOWN_MS = 140;
+
+  // 6 subtelnych, otwartych układów harmonicznych (Eno / Sakamoto: kwinty, nony, lidyjskie/doryckie)
+  const SCULPTURE_VOICINGS = [
+    // 0: Monolit — otwarta kwinta + oktawa, architektoniczna cisza
+    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.0, levelC: 0.14, filterBias: -25, reverbBias: 0.0, lfoHz: 0.055 },
+    // 1: Zaćmienie — zawieszona nona, ciemniejsze ciepło i głębszy ogon
+    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.2449, levelC: 0.17, filterBias: -55, reverbBias: 0.08, lfoHz: 0.042 },
+    // 2: Spirala Fibonacciego — dorycka seksta + nona, organiczne światło
+    { ratioA: 1.0, ratioB: 1.6818, ratioC: 2.2449, levelC: 0.16, filterBias: 20, reverbBias: 0.04, lfoHz: 0.075 },
+    // 3: Kryształowy Diament — lidyjska #11 w górnym rejestrze
+    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.8284, levelC: 0.12, filterBias: 60, reverbBias: 0.06, lfoHz: 0.085 },
+    // 4: Wstęga Möbiusa / Węzeł Torusa — kwartalno-septymowa przestrzeń
+    { ratioA: 1.0, ratioB: 1.3348, ratioC: 1.8877, levelC: 0.16, filterBias: 10, reverbBias: 0.11, lfoHz: 0.05 },
+    // 5: Świątynny Łuk / Sakralna Mandala — otwarta kwinta + wielka decyma
+    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.5198, levelC: 0.15, filterBias: -15, reverbBias: 0.14, lfoHz: 0.038 },
+  ];
+
+  function normalizeFormIndex(formIndex) {
+    const n = Math.floor(Number(formIndex));
+    if (!Number.isFinite(n)) return 0;
+    return ((n % SCULPTURE_VOICINGS.length) + SCULPTURE_VOICINGS.length) % SCULPTURE_VOICINGS.length;
+  }
 
   class EntropyAudio {
     constructor(options = {}) {
       this.themeId = options.themeId || 'obsidian';
+      this.sculptureForm = normalizeFormIndex(options.sculptureForm || 0);
       this.enabled = false;
       this.paused = false;
       this.pageHidden = false;
@@ -24,12 +48,24 @@
       this.padFilter = null;
       this.padOscA = null;
       this.padOscB = null;
+      this.padOscC = null;
+      this.padGainC = null;
       this.padLfo = null;
+
+      this.singGain = null;
+      this.singFilter = null;
+      this.singPanner = null;
+      this.singOscA = null;
+      this.singOscB = null;
+      this.singOscFifth = null;
+      this.singPanLfo = null;
 
       this._lastImpactMs = 0;
       this._lastSnapMs = 0;
       this._lastBrushMs = 0;
+      this._lastHoverChimeMs = 0;
       this._noteStep = 0;
+      this._baseReverbLevel = 0.5;
       this._supported = typeof (window.AudioContext || window.webkitAudioContext) === 'function';
     }
 
@@ -50,25 +86,25 @@
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         const ctx = new AudioCtx();
 
-        // Bezpiecznik przed clippingiem
+        // Łagodny bezpiecznik przed clippingiem — zachowuje oddech dynamiki
         const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = -14;
-        compressor.knee.value = 24;
-        compressor.ratio.value = 6;
-        compressor.attack.value = 0.008;
-        compressor.release.value = 0.22;
+        compressor.threshold.value = -16;
+        compressor.knee.value = 30;
+        compressor.ratio.value = 3.5;
+        compressor.attack.value = 0.015;
+        compressor.release.value = 0.38;
 
         const masterGain = ctx.createGain();
         masterGain.gain.value = 0;
 
         const dryGain = ctx.createGain();
-        dryGain.gain.value = 0.72;
+        dryGain.gain.value = 0.66;
 
         const reverbGain = ctx.createGain();
-        reverbGain.gain.value = 0.42;
+        reverbGain.gain.value = this._baseReverbLevel;
 
         const convolver = ctx.createConvolver();
-        convolver.buffer = this._createReverbImpulse(ctx, 2.0, 2.6);
+        convolver.buffer = this._createReverbImpulse(ctx, 4.1, 2.35);
 
         dryGain.connect(masterGain);
         reverbGain.connect(convolver);
@@ -83,6 +119,8 @@
         this.reverbGain = reverbGain;
         this.noiseBuffer = this._createNoiseBuffer(ctx, 2.0);
         this._initAmbientPad(ctx);
+        this._initSingularityVoice(ctx);
+        this._applyVoicing(0.05);
         return true;
       } catch (err) {
         console.warn('Pętla Entropii: nie udało się zainicjalizować Web Audio API:', err);
@@ -106,17 +144,38 @@
     }
 
     _createReverbImpulse(ctx, durationSeconds, decay) {
-      const length = Math.max(1, Math.floor(ctx.sampleRate * durationSeconds));
-      const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+      const sr = ctx.sampleRate;
+      const length = Math.max(1, Math.floor(sr * durationSeconds));
+      const impulse = ctx.createBuffer(2, length, sr);
       for (let ch = 0; ch < 2; ch++) {
         const data = impulse.getChannelData(ch);
         let lp = 0;
+        let hp = 0;
+        let prev = 0;
+        const smooth = ch === 0 ? 0.62 : 0.66;
+        const attackSamples = Math.floor(sr * 0.032);
         for (let i = 0; i < length; i++) {
           const t = i / length;
-          const env = Math.pow(1 - t, decay);
+          // Miękkie narastanie na początku ogona (brak twardego kliku / slapbacku)
+          const onset = i < attackSamples ? i / attackSamples : 1;
+          const env = Math.pow(1 - t, decay) * onset;
+          // Ciemnienie wysokich tonów w miarę zanikania pogłosu (powietrze sali muzealnej)
           const white = Math.random() * 2 - 1;
-          lp = lp * 0.55 + white * 0.45;
-          data[i] = lp * env * 0.65;
+          const damp = smooth + t * 0.24;
+          lp = lp * damp + white * (1 - damp);
+          // Bardzo subtelny filtr górnoprzepustowy przeciwko dudnieniu
+          hp = lp - prev + 0.992 * hp;
+          prev = lp;
+          data[i] = hp * env * 0.56;
+        }
+        // Dyskretne wczesne odbicia architektoniczne (galeria / beton & szkło)
+        const earlyOffsets = ch === 0 ? [0.023, 0.047, 0.079] : [0.029, 0.053, 0.089];
+        const earlyGains = [0.22, 0.14, 0.09];
+        for (let e = 0; e < earlyOffsets.length; e++) {
+          const idx = Math.floor(earlyOffsets[e] * sr);
+          if (idx < length) {
+            data[idx] += earlyGains[e] * (ch === 0 ? 1 : -1);
+          }
         }
       }
       return impulse;
@@ -125,36 +184,47 @@
     _initAmbientPad(ctx) {
       const theme = this._getTheme();
       const padHz = theme.audioPadHz || [146.83, 220.0];
+      const baseHz = padHz[0];
+      const voicing = SCULPTURE_VOICINGS[this.sculptureForm];
 
       const padFilter = ctx.createBiquadFilter();
       padFilter.type = 'lowpass';
-      padFilter.frequency.value = 320;
-      padFilter.Q.value = 0.7;
+      padFilter.frequency.value = 300;
+      padFilter.Q.value = 0.65;
 
       const padGain = ctx.createGain();
       padGain.gain.value = 0.0;
 
       const oscA = ctx.createOscillator();
       oscA.type = 'sine';
-      oscA.frequency.value = padHz[0] - 0.8;
+      oscA.frequency.value = baseHz * voicing.ratioA - 0.35;
 
       const oscB = ctx.createOscillator();
       oscB.type = 'triangle';
-      oscB.frequency.value = padHz[1] + 1.1;
+      oscB.frequency.value = baseHz * voicing.ratioB + 0.45;
 
       const oscBGain = ctx.createGain();
-      oscBGain.gain.value = 0.34;
+      oscBGain.gain.value = 0.28;
+
+      const oscC = ctx.createOscillator();
+      oscC.type = 'sine';
+      oscC.frequency.value = baseHz * voicing.ratioC - 0.2;
+
+      const oscCGain = ctx.createGain();
+      oscCGain.gain.value = voicing.levelC;
 
       const lfo = ctx.createOscillator();
       lfo.type = 'sine';
-      lfo.frequency.value = 0.11;
+      lfo.frequency.value = voicing.lfoHz;
 
       const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 55;
+      lfoGain.gain.value = 48;
 
       oscA.connect(padFilter);
       oscB.connect(oscBGain);
       oscBGain.connect(padFilter);
+      oscC.connect(oscCGain);
+      oscCGain.connect(padFilter);
       lfo.connect(lfoGain);
       lfoGain.connect(padFilter.frequency);
 
@@ -164,13 +234,122 @@
 
       oscA.start();
       oscB.start();
+      oscC.start();
       lfo.start();
 
       this.padFilter = padFilter;
       this.padGain = padGain;
       this.padOscA = oscA;
       this.padOscB = oscB;
+      this.padOscC = oscC;
+      this.padGainC = oscCGain;
       this.padLfo = lfo;
+    }
+
+    _initSingularityVoice(ctx) {
+      const theme = this._getTheme();
+      const padHz = theme.audioPadHz || [146.83, 220.0];
+      const baseHz = padHz[0];
+
+      const singFilter = ctx.createBiquadFilter();
+      singFilter.type = 'lowpass';
+      singFilter.frequency.value = 120;
+      singFilter.Q.value = 1.6;
+
+      const singGain = ctx.createGain();
+      singGain.gain.value = 0.0;
+
+      // Dwa ciepłe sub-oscylatory z bardzo wolnym dudnieniem (0.35 Hz beating)
+      const oscA = ctx.createOscillator();
+      oscA.type = 'sine';
+      oscA.frequency.value = baseHz * 0.5;
+
+      const oscB = ctx.createOscillator();
+      oscB.type = 'sine';
+      oscB.frequency.value = baseHz * 0.5 + 0.35;
+
+      const oscBGain = ctx.createGain();
+      oscBGain.gain.value = 0.72;
+
+      const oscFifth = ctx.createOscillator();
+      oscFifth.type = 'triangle';
+      oscFifth.frequency.value = baseHz * 0.998;
+
+      const oscFifthGain = ctx.createGain();
+      oscFifthGain.gain.value = 0.22;
+
+      oscA.connect(singFilter);
+      oscB.connect(oscBGain);
+      oscBGain.connect(singFilter);
+      oscFifth.connect(oscFifthGain);
+      oscFifthGain.connect(singFilter);
+
+      singFilter.connect(singGain);
+
+      let panner = null;
+      let panLfo = null;
+      if (typeof ctx.createStereoPanner === 'function') {
+        panner = ctx.createStereoPanner();
+        panner.pan.value = 0;
+
+        panLfo = ctx.createOscillator();
+        panLfo.type = 'sine';
+        panLfo.frequency.value = 0.13;
+        const panLfoGain = ctx.createGain();
+        panLfoGain.gain.value = 0.14;
+        panLfo.connect(panLfoGain);
+        panLfoGain.connect(panner.pan);
+        panLfo.start();
+
+        singGain.connect(panner);
+        panner.connect(this.dryGain);
+        panner.connect(this.reverbGain);
+      } else {
+        singGain.connect(this.dryGain);
+        singGain.connect(this.reverbGain);
+      }
+
+      oscA.start();
+      oscB.start();
+      oscFifth.start();
+
+      this.singFilter = singFilter;
+      this.singGain = singGain;
+      this.singPanner = panner;
+      this.singOscA = oscA;
+      this.singOscB = oscB;
+      this.singOscFifth = oscFifth;
+      this.singPanLfo = panLfo;
+    }
+
+    _applyVoicing(timeConstant) {
+      if (!this.ctx || !this.padOscA || !this.padOscB) return;
+      const now = this.ctx.currentTime;
+      const tc = Math.max(0.05, timeConstant || 1.1);
+      const padHz = this._getTheme().audioPadHz || [146.83, 220.0];
+      const baseHz = padHz[0];
+      const voicing = SCULPTURE_VOICINGS[this.sculptureForm] || SCULPTURE_VOICINGS[0];
+
+      this.padOscA.frequency.setTargetAtTime(baseHz * voicing.ratioA - 0.35, now, tc);
+      this.padOscB.frequency.setTargetAtTime(baseHz * voicing.ratioB + 0.45, now, tc);
+      if (this.padOscC) {
+        this.padOscC.frequency.setTargetAtTime(baseHz * voicing.ratioC - 0.2, now, tc);
+      }
+      if (this.padGainC) {
+        this.padGainC.gain.setTargetAtTime(voicing.levelC, now, tc * 0.9);
+      }
+      if (this.padLfo) {
+        this.padLfo.frequency.setTargetAtTime(voicing.lfoHz, now, tc);
+      }
+      if (this.reverbGain) {
+        const targetReverb = Math.max(0.36, Math.min(0.72, this._baseReverbLevel + voicing.reverbBias));
+        this.reverbGain.gain.setTargetAtTime(targetReverb, now, tc);
+      }
+      if (this.singOscA && this.singOscB && this.singOscFifth) {
+        this.singOscA.frequency.setTargetAtTime(baseHz * 0.5, now, tc * 0.7);
+        this.singOscB.frequency.setTargetAtTime(baseHz * 0.5 + 0.35, now, tc * 0.7);
+        this.singOscFifth.frequency.setTargetAtTime(baseHz * 0.998, now, tc * 0.7);
+      }
     }
 
     _applyMasterGain(fadeSeconds) {
@@ -223,40 +402,146 @@
     setTheme(themeId) {
       if (root.THEMES && root.THEMES[themeId]) {
         this.themeId = themeId;
-        if (this.ctx && this.padOscA && this.padOscB) {
-          const padHz = this._getTheme().audioPadHz || [146.83, 220.0];
-          const now = this.ctx.currentTime;
-          this.padOscA.frequency.setTargetAtTime(padHz[0] - 0.8, now, 0.55);
-          this.padOscB.frequency.setTargetAtTime(padHz[1] + 1.1, now, 0.55);
-        }
+        this._applyVoicing(0.75);
       }
     }
 
-    updatePhaseBreath(phase, atmosphereEnergy) {
+    setSculptureForm(formIndex) {
+      const next = normalizeFormIndex(formIndex);
+      if (next === this.sculptureForm) return;
+      this.sculptureForm = next;
+      this._applyVoicing(1.15);
+    }
+
+    updatePhaseBreath(phase, atmosphereEnergy, sculptureForm) {
+      if (typeof sculptureForm === 'number' && Number.isFinite(sculptureForm)) {
+        const nextForm = normalizeFormIndex(sculptureForm);
+        if (nextForm !== this.sculptureForm) {
+          this.sculptureForm = nextForm;
+          this._applyVoicing(1.15);
+        }
+      }
+
       if (!this.ctx || !this.padGain || !this.padFilter) return;
       if (!this.enabled || this.paused || this.pageHidden || this.ctx.state !== 'running') {
         this.padGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.35);
+        if (this.singGain) {
+          this.singGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.3);
+        }
         return;
       }
 
       const energy = Math.max(0, Math.min(1, atmosphereEnergy || 0));
-      let targetGain = 0.04;
-      let targetCutoff = 380;
+      const voicing = SCULPTURE_VOICINGS[this.sculptureForm] || SCULPTURE_VOICINGS[0];
+      let targetGain = 0.038;
+      let targetCutoff = 360;
 
       if (phase === 'FALL') {
-        targetGain = 0.032 + energy * 0.01;
-        targetCutoff = 310 + energy * 90;
+        targetGain = 0.03 + energy * 0.011;
+        targetCutoff = 300 + energy * 90;
       } else if (phase === 'REST') {
-        targetGain = 0.013;
-        targetCutoff = 210;
+        targetGain = 0.012;
+        targetCutoff = 195;
       } else if (phase === 'DEFRAG') {
-        targetGain = 0.058;
-        targetCutoff = 520 + energy * 60;
+        targetGain = 0.052;
+        targetCutoff = 490 + energy * 65;
       }
 
+      targetCutoff = Math.max(150, Math.min(900, targetCutoff + voicing.filterBias));
+
       const now = this.ctx.currentTime;
-      this.padGain.gain.setTargetAtTime(targetGain, now, 0.85);
-      this.padFilter.frequency.setTargetAtTime(targetCutoff, now, 0.85);
+      this.padGain.gain.setTargetAtTime(targetGain, now, 0.95);
+      this.padFilter.frequency.setTargetAtTime(targetCutoff, now, 0.95);
+    }
+
+    // Aksamitne alikwoty mis tybetańskich / szklanej harfy przy fali 3D pod kursorem w ORDER
+    triggerHoverChime(intensity, panX, u, v) {
+      if (!this.enabled || this.paused || this.pageHidden || !this.ctx) return;
+      if (this.ctx.state !== 'running') return;
+
+      const nowMs = performance.now();
+      if (nowMs - this._lastHoverChimeMs < HOVER_CHIME_COOLDOWN_MS) return;
+      this._lastHoverChimeMs = nowMs;
+
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      const amt = Math.max(0.08, Math.min(1, Number.isFinite(intensity) ? intensity : 0.35));
+      const theme = this._getTheme();
+      const scale = theme.audioScale || [293.66, 329.63, 369.99, 440, 493.88, 587.33];
+
+      const uClamped = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0.5));
+      const vClamped = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0.5));
+      const idxFloat = (uClamped * 0.6 + (1 - vClamped) * 0.4) * (scale.length - 1);
+      const baseFreq = scale[Math.max(0, Math.min(scale.length - 1, Math.round(idxFloat)))];
+
+      const pan = Number.isFinite(panX) ? panX : (uClamped - 0.5) * 1.1;
+
+      // Nieharmoniczne składowe misy / szklanej harfy z subtelnym beating ±0.2 Hz
+      const partials = [
+        { mult: 1.0, amp: 0.018 * (0.55 + amt * 0.65), attack: 0.055, decay: 2.8, beat: 0.2 },
+        { mult: 2.71, amp: 0.0085 * (0.5 + amt * 0.65), attack: 0.038, decay: 1.9, beat: 0.2 },
+        { mult: 5.18, amp: 0.0032 * amt, attack: 0.028, decay: 1.25, beat: 0.0 },
+      ];
+
+      for (let i = 0; i < partials.length; i++) {
+        const p = partials[i];
+        const f = baseFreq * p.mult;
+        if (f > 7200) continue;
+
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(p.amp, now + p.attack);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + p.attack + p.decay);
+        this._routePanned(env, pan + (i - 1) * 0.08);
+
+        if (p.beat > 0) {
+          const oscL = ctx.createOscillator();
+          const oscR = ctx.createOscillator();
+          oscL.type = 'sine';
+          oscR.type = 'sine';
+          oscL.frequency.setValueAtTime(f - p.beat, now);
+          oscR.frequency.setValueAtTime(f + p.beat, now);
+
+          const pairGain = ctx.createGain();
+          pairGain.gain.value = 0.55;
+          oscL.connect(pairGain);
+          oscR.connect(pairGain);
+          pairGain.connect(env);
+
+          const stopAt = now + p.attack + p.decay + 0.08;
+          oscL.start(now);
+          oscR.start(now);
+          oscL.stop(stopAt);
+          oscR.stop(stopAt);
+        } else {
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(f, now);
+          osc.connect(env);
+          osc.start(now);
+          osc.stop(now + p.attack + p.decay + 0.08);
+        }
+      }
+    }
+
+    // Głęboki, hipnotyczny rezonans grawitacyjnej osobliwości (hold)
+    updateSingularity(active, strength, panX) {
+      if (!this.ctx || !this.singGain || !this.singFilter) return;
+      const now = this.ctx.currentTime;
+      const canPlay = this.enabled && !this.paused && !this.pageHidden && this.ctx.state === 'running';
+      const s = canPlay && active ? Math.max(0, Math.min(1, Number.isFinite(strength) ? strength : 0.6)) : 0;
+
+      const targetGain = s * 0.095;
+      const targetCutoff = 110 + s * 190;
+      const tc = active && canPlay ? 0.28 : 0.62;
+
+      this.singGain.gain.setTargetAtTime(targetGain, now, tc);
+      this.singFilter.frequency.setTargetAtTime(targetCutoff, now, tc);
+
+      if (this.singPanner && Number.isFinite(panX)) {
+        const clampedPan = Math.max(-0.62, Math.min(0.62, panX));
+        this.singPanner.pan.setTargetAtTime(clampedPan, now, 0.25);
+      }
     }
 
     triggerSandBrush(intensity, panX) {

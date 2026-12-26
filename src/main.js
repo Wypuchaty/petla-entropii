@@ -24,6 +24,20 @@
     onSnap: audio ? (u, v, id, progress) => audio.triggerSnap(u, v, id, progress) : null,
     onDefragComplete: audio ? () => audio.triggerCompleteChord() : null,
     onSandBrush: audio ? (intensity, panX) => audio.triggerSandBrush(intensity, panX) : null,
+    onHoverRipple: audio
+      ? (intensity, panX, u, v) => {
+          if (typeof audio.triggerHoverChime === 'function') {
+            audio.triggerHoverChime(intensity, panX, u, v);
+          }
+        }
+      : null,
+    onSingularityUpdate: audio
+      ? (active, strength, panX) => {
+          if (typeof audio.updateSingularity === 'function') {
+            audio.updateSingularity(active, strength, panX);
+          }
+        }
+      : null,
   });
   simulation.rendererMode = renderer.mode;
 
@@ -184,11 +198,32 @@
   window.addEventListener('pointerdown', revealBar, { passive: true });
   window.addEventListener('touchstart', revealBar, { passive: true });
 
+  function applySculptureForm(formIndex) {
+    simulation.setSculptureForm(formIndex);
+    if (audio && typeof audio.setSculptureForm === 'function') {
+      audio.setSculptureForm(simulation.sculptureForm);
+    }
+    renderer.render(simulation.getState());
+    updateDebugHud();
+  }
+
   // Interaktywny ogród zen: kliknięcie w ORDER -> pęknięcie od punktu dotyku,
-  // przesunięcie w REST/FALL -> miękkie rozgarnianie kryształowego piasku
+  // przesunięcie w REST/FALL -> miękkie rozgarnianie kryształowego piasku,
+  // długie przytrzymanie (> 240ms) w REST/FALL -> grawitacyjna osobliwość (orbita 3D)
+  const SINGULARITY_HOLD_MS = 240;
   let activePointerId = null;
   let lastPointerX = 0;
   let lastPointerY = 0;
+  let downPointerX = 0;
+  let downPointerY = 0;
+  let singularityHoldTimer = null;
+
+  function cancelSingularityTimer() {
+    if (singularityHoldTimer !== null) {
+      window.clearTimeout(singularityHoldTimer);
+      singularityHoldTimer = null;
+    }
+  }
 
   canvas.addEventListener('pointerdown', (event) => {
     if (controlBar && controlBar.contains(event.target)) return;
@@ -198,11 +233,23 @@
     activePointerId = event.pointerId;
     lastPointerX = x;
     lastPointerY = y;
+    downPointerX = x;
+    downPointerY = y;
+    cancelSingularityTimer();
 
     if (simulation.phase === root.PHASES.ORDER) {
       simulation.triggerFractureAt(x, y);
     } else if (simulation.phase === root.PHASES.REST || simulation.phase === root.PHASES.FALL) {
       simulation.applyPointerBrush(x, y, 0, 0);
+      singularityHoldTimer = window.setTimeout(() => {
+        singularityHoldTimer = null;
+        if (
+          activePointerId !== null &&
+          (simulation.phase === root.PHASES.REST || simulation.phase === root.PHASES.FALL)
+        ) {
+          simulation.setSingularityHold(lastPointerX, lastPointerY, true);
+        }
+      }, SINGULARITY_HOLD_MS);
     }
     revealBar();
   });
@@ -222,6 +269,15 @@
     lastPointerX = x;
     lastPointerY = y;
 
+    if (simulation.singularity && simulation.singularity.active) {
+      simulation.setSingularityHold(x, y, true);
+      return;
+    }
+
+    if (singularityHoldTimer !== null && Math.hypot(x - downPointerX, y - downPointerY) > 14) {
+      cancelSingularityTimer();
+    }
+
     if (simulation.phase === root.PHASES.REST || simulation.phase === root.PHASES.FALL) {
       simulation.applyPointerBrush(x, y, dx, dy);
     }
@@ -229,6 +285,10 @@
 
   function clearPointer(event) {
     if (activePointerId === event.pointerId) {
+      cancelSingularityTimer();
+      if (simulation.singularity && simulation.singularity.active) {
+        simulation.setSingularityHold(lastPointerX, lastPointerY, false);
+      }
       activePointerId = null;
     }
     if (event.type === 'pointerleave') {
@@ -300,7 +360,7 @@
       simulation.update(dtSeconds, frameMs);
       if (audio && timestamp - lastBreathMs > 100) {
         lastBreathMs = timestamp;
-        audio.updatePhaseBreath(simulation.phase, simulation.atmosphereEnergy);
+        audio.updatePhaseBreath(simulation.phase, simulation.atmosphereEnergy, simulation.sculptureForm);
       }
       renderer.checkAdaptiveDpr(simulation.avgFps, dtSeconds);
       renderer.render(simulation.getState());
@@ -333,10 +393,8 @@
       toggleFullscreen();
       revealBar();
     } else if (event.key === 'g' || event.key === 'G') {
-      const nextForm = (simulation.sculptureForm + 1) % 4;
-      simulation.setSculptureForm(nextForm);
-      renderer.render(simulation.getState());
-      updateDebugHud();
+      const nextForm = (simulation.sculptureForm + 1) % 6;
+      applySculptureForm(nextForm);
       revealBar();
     } else if (event.code === 'Space' || event.key === ' ') {
       event.preventDefault();
@@ -355,13 +413,10 @@
   window.__entropyToggleAudio = () => toggleAudio();
   window.__entropyToggleFullscreen = () => toggleFullscreen();
   window.__entropySetDefragMode = (mode) => simulation.setDefragMode(mode);
-  window.__entropySetForm = (form) => {
-    simulation.setSculptureForm(form);
-    renderer.render(simulation.getState());
-    updateDebugHud();
-  };
+  window.__entropySetForm = (form) => applySculptureForm(form);
   window.__entropyTriggerFracture = (x, y) => simulation.triggerFractureAt(x, y);
   window.__entropyBrush = (x, y, dx, dy) => simulation.applyPointerBrush(x, y, dx, dy);
+  window.__entropyHoldSingularity = (x, y, active) => simulation.setSingularityHold(x, y, active);
 
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('./sw.js').catch((err) => {
