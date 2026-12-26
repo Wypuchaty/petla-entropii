@@ -4,6 +4,7 @@
   const MASTER_LEVEL = 0.24;
   const IMPACT_COOLDOWN_MS = 45;
   const SNAP_COOLDOWN_MS = 68;
+  const BRUSH_COOLDOWN_MS = 52;
 
   class EntropyAudio {
     constructor(options = {}) {
@@ -19,8 +20,15 @@
       this.compressor = null;
       this.noiseBuffer = null;
 
+      this.padGain = null;
+      this.padFilter = null;
+      this.padOscA = null;
+      this.padOscB = null;
+      this.padLfo = null;
+
       this._lastImpactMs = 0;
       this._lastSnapMs = 0;
+      this._lastBrushMs = 0;
       this._noteStep = 0;
       this._supported = typeof (window.AudioContext || window.webkitAudioContext) === 'function';
     }
@@ -74,6 +82,7 @@
         this.dryGain = dryGain;
         this.reverbGain = reverbGain;
         this.noiseBuffer = this._createNoiseBuffer(ctx, 2.0);
+        this._initAmbientPad(ctx);
         return true;
       } catch (err) {
         console.warn('Pętla Entropii: nie udało się zainicjalizować Web Audio API:', err);
@@ -111,6 +120,57 @@
         }
       }
       return impulse;
+    }
+
+    _initAmbientPad(ctx) {
+      const theme = this._getTheme();
+      const padHz = theme.audioPadHz || [146.83, 220.0];
+
+      const padFilter = ctx.createBiquadFilter();
+      padFilter.type = 'lowpass';
+      padFilter.frequency.value = 320;
+      padFilter.Q.value = 0.7;
+
+      const padGain = ctx.createGain();
+      padGain.gain.value = 0.0;
+
+      const oscA = ctx.createOscillator();
+      oscA.type = 'sine';
+      oscA.frequency.value = padHz[0] - 0.8;
+
+      const oscB = ctx.createOscillator();
+      oscB.type = 'triangle';
+      oscB.frequency.value = padHz[1] + 1.1;
+
+      const oscBGain = ctx.createGain();
+      oscBGain.gain.value = 0.34;
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.11;
+
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 55;
+
+      oscA.connect(padFilter);
+      oscB.connect(oscBGain);
+      oscBGain.connect(padFilter);
+      lfo.connect(lfoGain);
+      lfoGain.connect(padFilter.frequency);
+
+      padFilter.connect(padGain);
+      padGain.connect(this.dryGain);
+      padGain.connect(this.reverbGain);
+
+      oscA.start();
+      oscB.start();
+      lfo.start();
+
+      this.padFilter = padFilter;
+      this.padGain = padGain;
+      this.padOscA = oscA;
+      this.padOscB = oscB;
+      this.padLfo = lfo;
     }
 
     _applyMasterGain(fadeSeconds) {
@@ -163,7 +223,91 @@
     setTheme(themeId) {
       if (root.THEMES && root.THEMES[themeId]) {
         this.themeId = themeId;
+        if (this.ctx && this.padOscA && this.padOscB) {
+          const padHz = this._getTheme().audioPadHz || [146.83, 220.0];
+          const now = this.ctx.currentTime;
+          this.padOscA.frequency.setTargetAtTime(padHz[0] - 0.8, now, 0.55);
+          this.padOscB.frequency.setTargetAtTime(padHz[1] + 1.1, now, 0.55);
+        }
       }
+    }
+
+    updatePhaseBreath(phase, atmosphereEnergy) {
+      if (!this.ctx || !this.padGain || !this.padFilter) return;
+      if (!this.enabled || this.paused || this.pageHidden || this.ctx.state !== 'running') {
+        this.padGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.35);
+        return;
+      }
+
+      const energy = Math.max(0, Math.min(1, atmosphereEnergy || 0));
+      let targetGain = 0.04;
+      let targetCutoff = 380;
+
+      if (phase === 'FALL') {
+        targetGain = 0.032 + energy * 0.01;
+        targetCutoff = 310 + energy * 90;
+      } else if (phase === 'REST') {
+        targetGain = 0.013;
+        targetCutoff = 210;
+      } else if (phase === 'DEFRAG') {
+        targetGain = 0.058;
+        targetCutoff = 520 + energy * 60;
+      }
+
+      const now = this.ctx.currentTime;
+      this.padGain.gain.setTargetAtTime(targetGain, now, 0.85);
+      this.padFilter.frequency.setTargetAtTime(targetCutoff, now, 0.85);
+    }
+
+    triggerSandBrush(intensity, panX) {
+      if (!this.enabled || this.paused || this.pageHidden || !this.ctx || !this.noiseBuffer) return;
+      if (this.ctx.state !== 'running') return;
+
+      const nowMs = performance.now();
+      if (nowMs - this._lastBrushMs < BRUSH_COOLDOWN_MS) return;
+      this._lastBrushMs = nowMs;
+
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      const amt = Math.max(0.08, Math.min(1, intensity || 0.25));
+      const theme = this._getTheme();
+      const centerHz =
+        theme.material === 'glass' ? 2250 : theme.material === 'ceramic' ? 1480 : 1850;
+
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const maxOffset = Math.max(0, this.noiseBuffer.duration - 0.16);
+      const offset = Math.random() * maxOffset;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = centerHz * (0.85 + Math.random() * 0.32);
+      filter.Q.value = 2.4;
+
+      const gain = ctx.createGain();
+      const peak = 0.018 + amt * 0.04;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(peak, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11 + amt * 0.06);
+
+      src.connect(filter);
+      filter.connect(gain);
+      this._routePanned(gain, panX || 0);
+      src.start(now, offset, 0.18);
+
+      // Bardzo cichy krystaliczny alikwot piasku
+      const scale = theme.audioScale || [293.66, 329.63, 369.99, 440, 493.88];
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = scale[(Math.random() * scale.length) | 0] * 2;
+      const tGain = ctx.createGain();
+      tGain.gain.setValueAtTime(0.0001, now);
+      tGain.gain.linearRampToValueAtTime(0.004 + amt * 0.006, now + 0.008);
+      tGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+      osc.connect(tGain);
+      this._routePanned(tGain, panX || 0);
+      osc.start(now);
+      osc.stop(now + 0.068);
     }
 
     setPaused(paused) {

@@ -64,6 +64,7 @@
       this.onSnap = typeof options.onSnap === 'function' ? options.onSnap : null;
       this.onPhaseChange = typeof options.onPhaseChange === 'function' ? options.onPhaseChange : null;
       this.onDefragComplete = typeof options.onDefragComplete === 'function' ? options.onDefragComplete : null;
+      this.onSandBrush = typeof options.onSandBrush === 'function' ? options.onSandBrush : null;
 
       this.width = Math.max(options.width || 1280, 320);
       this.height = Math.max(options.height || 720, 320);
@@ -83,6 +84,16 @@
 
       this.sheenProgress = 0;
       this.completeSweep = -1;
+      this.resonanceWave = -1;
+      this.resonanceOrigin = { u: 0.5, v: 0.5, radial: false };
+      this.atmosphereEnergy = 0;
+      this.elapsedTime = 0;
+      this.restDisturbed = false;
+      this.restIdleTimer = 0;
+      this.restExtraDuration = 0;
+      this.forcedDefragMode = null;
+      this._fractureOrigin = null;
+      this._pileTopY = new Float32Array(32);
 
       this.accumulator = 0;
       this.lastFrameMs = 16.67;
@@ -190,6 +201,10 @@
             releaseDelay: 0,
             shudder: 0,
             snapPulse: 0,
+            depthAO: 0,
+            spinEnergy: 0,
+            kintsugi: 0,
+            seed: pseudoRandom(index * 31.7 + 0.9),
             inFlight: false,
             defrag: null,
           };
@@ -212,12 +227,18 @@
       this.phase = PHASES.ORDER;
       this.phaseTime = 0;
       this.settleTimer = 0;
-      this.defragMode = this.cycleCount % 3;
+      this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 4;
       this.scannerPos = -1;
       this.scannerAlpha = 0;
       this.defragCompleteFired = false;
       this.sheenProgress = 0;
       this.completeSweep = -1;
+      this.resonanceWave = -1;
+      this.resonanceOrigin = { u: 0.5, v: 0.5, radial: false };
+      this.restDisturbed = false;
+      this.restIdleTimer = 0;
+      this.restExtraDuration = 0;
+      this._fractureOrigin = null;
       this.maxDefragOvershootPx = 0;
     }
 
@@ -227,25 +248,56 @@
       }
     }
 
-    _beginFall() {
+    _beginFall(options = null) {
       this.phase = PHASES.FALL;
       this.phaseTime = 0;
       this.settleTimer = 0;
       this.completeSweep = -1;
+      this.resonanceWave = -1;
       this.scannerPos = -1;
       this.scannerAlpha = 0;
+      this.restDisturbed = false;
+      this.restIdleTimer = 0;
+      this.restExtraDuration = 0;
 
-      const { cols, rows } = this.layout;
+      const hasOrigin =
+        options && typeof options.originX === 'number' && typeof options.originY === 'number';
+      if (hasOrigin) {
+        this._fractureOrigin = { x: options.originX, y: options.originY };
+        this.resonanceOrigin = {
+          u: clamp((options.originX - this.layout.gridLeft) / Math.max(1, this.layout.gridWidth), 0, 1),
+          v: clamp((options.originY - this.layout.gridTop) / Math.max(1, this.layout.gridHeight), 0, 1),
+          radial: true,
+        };
+      } else {
+        this._fractureOrigin = null;
+      }
+
+      const { cols, rows, gridWidth, gridHeight } = this.layout;
       const { fallReleaseSpan } = this.config;
       const pattern = this.cycleCount % 3;
       const centerCol = (cols - 1) * 0.5;
       const centerRow = (rows - 1) * 0.5;
+      const maxOriginDist = Math.max(80, Math.hypot(gridWidth, gridHeight) * 0.82);
 
       for (let i = 0; i < this.blocks.length; i++) {
         const b = this.blocks[i];
         let metric = 0;
+        let initialKintsugi = 0;
+        let initialPulse = 0;
 
-        if (pattern === 0) {
+        if (hasOrigin) {
+          const dx = b.targetX - options.originX;
+          const dy = b.targetY - options.originY;
+          const dist = Math.hypot(dx, dy);
+          const crackNoise = Math.sin(Math.atan2(dy, dx) * 7.0 + b.seed * 6.0) * 0.04;
+          metric = clamp((dist / maxOriginDist) * 0.85 + crackNoise, 0, 0.92);
+          if (dist < 90) {
+            const near = 1 - dist / 90;
+            initialKintsugi = 0.55 + near * 0.45;
+            initialPulse = 0.45 + near * 0.35;
+          }
+        } else if (pattern === 0) {
           // Fala od dołu-środka ku górze
           const bottom = 1 - b.row / Math.max(1, rows - 1);
           const distX = Math.abs(b.col - centerCol) / Math.max(1, centerCol);
@@ -262,11 +314,14 @@
           metric = clamp(Math.hypot(dx, dy) / 1.42, 0, 1) * 0.92;
         }
 
-        const noise = pseudoRandom(i * 11.7 + this.cycleCount * 41.3) * 0.085;
+        const noise = pseudoRandom(i * 11.7 + this.cycleCount * 41.3) * (hasOrigin ? 0.055 : 0.085);
         b.released = false;
         b.releaseDelay = clamp((metric + noise) * fallReleaseSpan, 0, fallReleaseSpan + 0.08);
         b.shudder = 0;
-        b.snapPulse = 0;
+        b.snapPulse = initialPulse;
+        b.kintsugi = initialKintsugi;
+        b.depthAO = 0;
+        b.spinEnergy = 0;
         b.inFlight = false;
         b.defrag = null;
         b.x = b.targetX;
@@ -277,6 +332,10 @@
         b.angVel = 0;
       }
 
+      if (hasOrigin && this.onImpact) {
+        this.onImpact(0.72);
+      }
+
       this._notifyPhaseChange();
     }
 
@@ -285,6 +344,20 @@
       b.shudder = 0;
       const pattern = this.cycleCount % 3;
       const seed = b.id * 23.1 + this.cycleCount * 67.3 + 5.7;
+
+      if (this._fractureOrigin) {
+        const dx = b.x - this._fractureOrigin.x;
+        const dy = b.y - this._fractureOrigin.y;
+        const len = Math.max(18, Math.hypot(dx, dy));
+        const nearBoost = clamp(1 - len / 320, 0.25, 1.0);
+        const push = (120 + pseudoRandom(seed) * 185) * nearBoost;
+        b.vx = (dx / len) * push + (pseudoRandom(seed + 1.1) - 0.5) * 130;
+        b.vy = (dy / len) * push * 0.55 - 45 + pseudoRandom(seed + 1.9) * 75;
+        b.angVel = (pseudoRandom(seed + 2.9) - 0.5) * (9.5 + nearBoost * 4.0);
+        b.kintsugi = Math.max(b.kintsugi, 0.85);
+        b.spinEnergy = Math.max(b.spinEnergy, 0.72);
+        return;
+      }
 
       if (pattern === 2) {
         // Subtelny impuls radialny przy implozji/rozsypaniu od środka
@@ -303,6 +376,7 @@
         b.vy = -45 + pseudoRandom(seed + 1.3) * 85;
       }
       b.angVel = (pseudoRandom(seed + 2.9) - 0.5) * 8.0;
+      b.kintsugi = Math.max(b.kintsugi, 0.55);
     }
 
     _stepGranularPhysics(dt) {
@@ -500,6 +574,9 @@
       this.phase = PHASES.REST;
       this.phaseTime = 0;
       this.maxRestDeltaPx = 0;
+      this.restDisturbed = false;
+      this.restIdleTimer = 0;
+      this.restExtraDuration = 0;
       this.scannerPos = -1;
       this.scannerAlpha = 0;
 
@@ -521,10 +598,14 @@
       this.phase = PHASES.DEFRAG;
       this.phaseTime = 0;
       this.completeSweep = -1;
+      this.resonanceWave = -1;
       this.defragCompleteFired = false;
-      this.defragMode = this.cycleCount % 3;
+      this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 4;
       this.scannerPos = -1;
       this.scannerAlpha = 0;
+      this.restDisturbed = false;
+      this.restIdleTimer = 0;
+      this.restExtraDuration = 0;
 
       const { defragStagger, defragFlightDuration, defragTailHold } = this.config;
       const blocks = this.blocks;
@@ -547,12 +628,11 @@
         }
       }
 
-      const leadIn = mode === 0 ? 0.34 : mode === 1 ? 0.24 : 0.3;
+      const leadIn = mode === 0 ? 0.34 : mode === 1 ? 0.24 : mode === 3 ? 0.32 : 0.3;
       const scanDuration = 2.65;
       const m0Stagger = defragStagger * 0.62;
       let maxEnd = 0;
 
-      // Tryb 0: delikatne przesunięcie fazowe dla efektu falującego strumienia
       for (let i = 0; i < count; i++) {
         const b = blocks[i];
         const restX = b.x;
@@ -586,7 +666,7 @@
           liftDriftX = (pseudoRandom(seed + 2.1) - 0.5) * 12;
           liftDuration = clamp(0.32 + (rank / Math.max(1, count)) * 0.48, 0.32, 0.82);
           duration = defragFlightDuration + 0.14;
-        } else {
+        } else if (mode === 2) {
           // Tryb 2: Fazowy skaner światła — w poziomie (desktop) lub w pionie (telefon)
           const sliceCoord = isPortrait ? b.v : b.u;
           const smallWave = Math.sin((isPortrait ? b.u : b.v) * Math.PI) * 0.08;
@@ -595,6 +675,20 @@
           liftHeight = 14 + heightFromFloor * 26 + pseudoRandom(seed) * 16;
           liftDriftX = (pseudoRandom(seed + 2.1) - 0.5) * 22;
           duration = 0.88;
+        } else {
+          // Tryb 3: Złota Spirala / Fala Harmoniczna od środka na zewnątrz
+          const du = b.u - 0.5;
+          const dv = b.v - 0.5;
+          const r = Math.hypot(du, dv) / 0.7071;
+          const theta = Math.atan2(dv, du);
+          const spiral =
+            r * 0.58 +
+            ((theta + Math.PI) / (Math.PI * 2)) * 0.22 +
+            Math.sin(r * Math.PI * 3.0 - theta * 2.0) * 0.06;
+          delay = leadIn + clamp(spiral, 0, 1) * 2.65;
+          liftHeight = 16 + heightFromFloor * 26 + pseudoRandom(seed) * 16;
+          liftDriftX = (pseudoRandom(seed + 2.1) - 0.5) * 20;
+          duration = 0.94;
         }
 
         // Punkt startowy lotu = dokładnie pozycja lewitacji w chwili `delay`
@@ -608,13 +702,19 @@
         const minYBound = Math.min(p0y, endY);
         const maxYBound = Math.max(p0y, endY);
         const dx = endX - p0x;
+        const dy = endY - p0y;
         let ctrlX = p0x + dx * 0.5 + clamp(dx * (mode === 1 ? 0.12 : 0.07), -26, 26);
-        let ctrlY = p0y + (endY - p0y) * (mode === 2 ? 0.38 : 0.46);
+        let ctrlY = p0y + dy * (mode === 2 ? 0.38 : 0.46);
         if (mode === 0) {
           ctrlY = Math.max(endY + 14, ctrlY);
         } else if (mode === 1) {
           ctrlX = p0x + dx * 0.52 + (b.u - 0.5) * 18;
-          ctrlY = p0y + (endY - p0y) * 0.54;
+          ctrlY = p0y + dy * 0.54;
+        } else if (mode === 3) {
+          const len = Math.max(24, Math.hypot(dx, dy));
+          const perpX = -dy / len;
+          ctrlX = p0x + dx * 0.5 + clamp(perpX * 36, -34, 34);
+          ctrlY = p0y + dy * 0.42;
         }
         ctrlY = clamp(ctrlY, minYBound, maxYBound);
 
@@ -648,13 +748,74 @@
       this._notifyPhaseChange();
     }
 
+    _updateAtmosphereAndOpticalFields(dt) {
+      const blocks = this.blocks;
+      const count = blocks.length;
+      const { floorY, leftWallX, rightWallX } = this.layout;
+      const span = Math.max(1, rightWallX - leftWallX);
+      const pileCols = this._pileTopY.length;
+      const usePileAO = this.phase === PHASES.FALL || this.phase === PHASES.REST;
+
+      if (usePileAO) {
+        this._pileTopY.fill(floorY);
+        for (let i = 0; i < count; i++) {
+          const b = blocks[i];
+          if (this.phase === PHASES.FALL && !b.released) continue;
+          let col = (((b.x - leftWallX) / span) * pileCols) | 0;
+          if (col < 0) col = 0;
+          else if (col >= pileCols) col = pileCols - 1;
+          if (b.y < this._pileTopY[col]) {
+            this._pileTopY[col] = b.y;
+          }
+        }
+      }
+
+      let activeEnergySum = 0;
+      for (let i = 0; i < count; i++) {
+        const b = blocks[i];
+        let targetAO = 0;
+        if (usePileAO && (this.phase === PHASES.REST || b.released)) {
+          let col = (((b.x - leftWallX) / span) * pileCols) | 0;
+          if (col < 0) col = 0;
+          else if (col >= pileCols) col = pileCols - 1;
+          const depthPx = Math.max(0, b.y - this._pileTopY[col]);
+          targetAO = clamp(depthPx / 92, 0, 1);
+        }
+        b.depthAO += (targetAO - b.depthAO) * Math.min(1, dt * 8.0);
+
+        const targetSpin = clamp(Math.abs(b.angVel) / 6.5 + (b.inFlight ? 0.55 : 0), 0, 1);
+        b.spinEnergy += (targetSpin - b.spinEnergy) * Math.min(1, dt * 9.0);
+        if (b.kintsugi > 0) {
+          b.kintsugi = Math.max(0, b.kintsugi - dt * 2.4);
+        }
+        activeEnergySum += b.spinEnergy;
+      }
+
+      let targetAtmo = activeEnergySum / Math.max(1, count);
+      if (this.phase === PHASES.ORDER) targetAtmo = Math.max(targetAtmo, 0.14);
+      else if (this.phase === PHASES.DEFRAG) targetAtmo = Math.max(targetAtmo, 0.55);
+      else if (this.phase === PHASES.REST && !this.restDisturbed) targetAtmo = 0.04;
+      if (this.resonanceWave >= 0 && this.resonanceWave <= 1.2) {
+        targetAtmo = Math.max(targetAtmo, 0.75 * (1 - this.resonanceWave / 1.2));
+      }
+      this.atmosphereEnergy += (clamp(targetAtmo, 0, 1) - this.atmosphereEnergy) * Math.min(1, dt * 3.5);
+    }
+
     _stepFixed(dt) {
+      this.elapsedTime += dt;
       this.phaseTime += dt;
 
       for (let i = 0; i < this.blocks.length; i++) {
         const b = this.blocks[i];
         if (b.snapPulse > 0) {
           b.snapPulse = Math.max(0, b.snapPulse - dt * 4.4);
+        }
+      }
+
+      if (this.resonanceWave >= 0) {
+        this.resonanceWave += dt * 1.15;
+        if (this.resonanceWave > 1.45) {
+          this.resonanceWave = -1;
         }
       }
 
@@ -667,6 +828,7 @@
         if (this.phaseTime >= this.config.orderDuration) {
           this._beginFall();
         }
+        this._updateAtmosphereAndOpticalFields(dt);
         return;
       }
 
@@ -682,6 +844,7 @@
               allReleased = false;
               if (remaining < 0.14) {
                 b.shudder = clamp(1 - remaining / 0.14, 0, 1);
+                b.kintsugi = Math.max(b.kintsugi, b.shudder * 0.9);
               }
             }
           }
@@ -718,21 +881,39 @@
         ) {
           this._beginRest();
         }
+        this._updateAtmosphereAndOpticalFields(dt);
         return;
       }
 
       if (this.phase === PHASES.REST) {
-        for (let i = 0; i < this.blocks.length; i++) {
-          const b = this.blocks[i];
-          const delta = Math.max(Math.abs(b.x - b.restX), Math.abs(b.y - b.restY));
-          if (delta > this.maxRestDeltaPx) {
-            this.maxRestDeltaPx = delta;
+        if (!this.restDisturbed) {
+          for (let i = 0; i < this.blocks.length; i++) {
+            const b = this.blocks[i];
+            const delta = Math.max(Math.abs(b.x - b.restX), Math.abs(b.y - b.restY));
+            if (delta > this.maxRestDeltaPx) {
+              this.maxRestDeltaPx = delta;
+            }
+          }
+          if (this.phaseTime >= this.config.restDuration) {
+            this._beginDefrag();
+          }
+        } else {
+          this._stepGranularPhysics(dt);
+          for (let i = 0; i < this.blocks.length; i++) {
+            const b = this.blocks[i];
+            b.vx *= 0.94;
+            b.vy *= 0.94;
+            b.angVel *= 0.91;
+          }
+          this.restIdleTimer += dt;
+          if (
+            this.phaseTime >= this.config.restDuration + this.restExtraDuration &&
+            this.restIdleTimer >= 0.9
+          ) {
+            this._beginDefrag();
           }
         }
-
-        if (this.phaseTime >= this.config.restDuration) {
-          this._beginDefrag();
-        }
+        this._updateAtmosphereAndOpticalFields(dt);
         return;
       }
 
@@ -800,6 +981,7 @@
             if (!d.snapped) {
               d.snapped = true;
               b.snapPulse = 0.85;
+              b.kintsugi = 0.85;
               if (this.onSnap) {
                 this.onSnap(b.u, b.v, b.id, snappedCount / Math.max(1, count));
               }
@@ -810,6 +992,8 @@
         if (allSnapped && !this.defragCompleteFired) {
           this.defragCompleteFired = true;
           this.completeSweep = 0;
+          this.resonanceWave = 0;
+          this.resonanceOrigin = { u: 0.5, v: 0.5, radial: this.defragMode === 3 };
           this.scannerAlpha = 0;
           if (this.onDefragComplete) {
             this.onDefragComplete();
@@ -836,6 +1020,7 @@
           this.scannerAlpha = 0;
           this._notifyPhaseChange();
         }
+        this._updateAtmosphereAndOpticalFields(dt);
       }
     }
 
@@ -887,12 +1072,85 @@
       return this.paused;
     }
 
+    triggerFractureAt(x, y) {
+      if (this.phase !== PHASES.ORDER || this.paused || this.phaseTime <= 0.08) {
+        return false;
+      }
+      this._beginFall({ originX: x, originY: y });
+      return true;
+    }
+
+    applyPointerBrush(x, y, dx, dy) {
+      if (this.paused) return 0;
+      if (this.phase !== PHASES.REST && this.phase !== PHASES.FALL) return 0;
+
+      const radius = clamp(this.layout.blockSize * 6.8, 60, 96);
+      const radiusSq = radius * radius;
+      const moveSpeed = Math.hypot(dx || 0, dy || 0);
+      const pushDirScale = 14.5;
+      const radialScale = 135 + Math.min(260, moveSpeed * 9.5);
+      const blocks = this.blocks;
+      let touched = 0;
+
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (this.phase === PHASES.FALL && !b.released) continue;
+        const bx = b.x - x;
+        const by = b.y - y;
+        const distSq = bx * bx + by * by;
+        if (distSq >= radiusSq) continue;
+
+        const dist = Math.sqrt(distSq);
+        const norm = 1 - dist / radius;
+        const falloff = norm * norm;
+        const invDist = dist > 1 ? 1 / dist : 0;
+
+        b.vx += ((dx || 0) * pushDirScale + bx * invDist * radialScale) * falloff;
+        b.vy += ((dy || 0) * pushDirScale * 0.72 + by * invDist * radialScale * 0.65 - 28) * falloff;
+        b.angVel += ((dx || 0) * 0.14 + (bx * invDist) * 1.4) * falloff;
+        b.snapPulse = Math.max(b.snapPulse, falloff * 0.22);
+        touched++;
+      }
+
+      if (touched > 0) {
+        if (this.phase === PHASES.REST) {
+          this.restDisturbed = true;
+          this.restIdleTimer = 0;
+          const desiredExtra = Math.min(4.8, this.phaseTime + 1.35 - this.config.restDuration);
+          if (desiredExtra > this.restExtraDuration) {
+            this.restExtraDuration = desiredExtra;
+          }
+        }
+        if (this.onSandBrush) {
+          const intensity = clamp((moveSpeed / 26) * 0.7 + Math.min(0.4, touched / 36), 0.08, 1);
+          const panX = clamp((x / Math.max(1, this.width)) * 2 - 1, -0.7, 0.7);
+          this.onSandBrush(intensity, panX);
+        }
+      }
+
+      return touched;
+    }
+
+    setDefragMode(mode) {
+      if (mode === null || mode === undefined) {
+        this.forcedDefragMode = null;
+        return;
+      }
+      const m = ((mode | 0) % 4 + 4) % 4;
+      this.forcedDefragMode = m;
+      this.defragMode = m;
+    }
+
     getState() {
       return {
         phase: this.phase,
         phaseTime: this.phaseTime,
+        elapsedTime: this.elapsedTime,
         sheenProgress: this.sheenProgress,
         completeSweep: this.completeSweep,
+        resonanceWave: this.resonanceWave,
+        resonanceOrigin: this.resonanceOrigin,
+        atmosphereEnergy: this.atmosphereEnergy,
         defragMode: this.defragMode,
         scannerPos: this.scannerPos,
         scannerAlpha: this.scannerAlpha,
@@ -913,6 +1171,7 @@
         maxFrameMs: Math.round(this.maxFrameMs * 10) / 10,
         maxRestDeltaPx: Math.round(this.maxRestDeltaPx * 100) / 100,
         maxDefragOvershootPx: Math.round(this.maxDefragOvershootPx * 100) / 100,
+        restDisturbed: this.restDisturbed,
         cycleCount: this.cycleCount,
         defragMode: this.defragMode,
         paused: this.paused,

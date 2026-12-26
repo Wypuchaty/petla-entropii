@@ -1,7 +1,7 @@
 # Plan projektu: petla-entropii
 
 - **Data utworzenia:** 2026-12-26
-- **Status:** Gotowe (Faza 0 + Faza 1 ukończone i zweryfikowane)
+- **Status:** Gotowe (Faza 0 + Faza 1 + Faza 2 ukończone i zweryfikowane)
 - **Cel:** Relaksacyjna aplikacja wyświetlająca hipnotyczną pętlę 4 faz (`ORDER → FALL → REST → DEFRAG`) jako **Kryształowy Piasek / Mikro-defragmentator** (1600 mikrokostek na desktopie / 1512 w pionie na telefonie) renderowany w **WebGL2 Instancing** (z automatycznym fallbackiem na Canvas 2D), własną fizyką granularną Zero-GC i 100% syntezą **Web Audio API**.
 
 ## Architektura (3 warstwy, zero zewnętrznych zależności)
@@ -29,9 +29,18 @@ Dodatkowo:
 - [x] Przeprowadzić 2 rundy audytu wizualnego i funkcjonalnego w przeglądarce (desktop `1280×720` przez >3 cykle oraz telefon `390×844`).
 - [x] Dodać `start.bat`, zaktualizować `README.md` i zrobić czysty commit w Git.
 
+### Faza 2 — „Pure Visual & Sensory WOW” (Optyka, Interaktywny Ogród Zen, Ambient, PWA)
+- [x] Dodać Dynamic Specular (anizotropowy metal `obsidian`, szkliwo raku + złote *kintsugi* `ceramic`, refrakcja dyspersyjna `aurora`), pseudo-AO w głębi kopca, miękkie cienie kontaktowe i jednoprzebiegowy soft bloom w `TILE_FS`.
+- [x] Dodać lekki pass mikro-pyłków światła (`DUST_VS`/`DUST_FS`) reagujących na energię sceny oraz dwuwarstwowe, 32-pasmowe odbicie na podłodze z wygaszeniem na brzegach i świetlistą linią horyzontu.
+- [x] Dodać interakcję dotykową: pęknięcie od miejsca kliknięcia w `ORDER` oraz miękkie rozgarnianie piasku w `REST`/`FALL` (Zero-GC, wydłużanie `REST` w trakcie gestu, zachowane `restΔ === 0px` bez dotyku).
+- [x] Dodać 4. tryb `DEFRAG` — Złotą Spiralę / Falę Harmoniczną (`over === 0px`) oraz falę rezonansu/*kintsugi* przy domknięciu ostatniej kostki.
+- [x] Rozbudować `src/audio.js` o ciepły ambient pad oddychający z cyklem faz oraz aksamitny szelest kryształowego piasku.
+- [x] Dodać PWA (`manifest.json`, `sw.js`, `icons/icon.svg`, `icon-192.png`, `icon-512.png`) oraz przycisk **Pełny ekran (`F`)**.
+- [x] Zweryfikować wizualnie i funkcjonalnie w przeglądarce (`1280×720` + `390×844`): 0 błędów, `60 FPS`, `webgl2`, `restΔ 0px`, `over 0px`, `manifest.json` i `sw.js` 200 OK.
+
 ## Decyzje
 
 - **2026-12-26:** Wybrano **Kierunek 3 — Kryształowy Piasek / Mikro-defragmentator**.
 - **2026-12-26:** WebGL2 Instancing (1 draw call dla 1512–1600 kostek) + Zero-GC `Int32Array` spatial hash + adaptacyjny bezpiecznik DPR.
 - **2026-12-26:** Wprowadzono 3 rotujące choreografie `DEFRAG` (tryb 0: falujący strumień od lewego górnego rogu, tryb 1: `Surface-Peel` od powierzchni kopca, tryb 2: fazowy skaner światła z wiązką w shaderze tła) oraz twarde ograniczenie `ctrlY` w krzywych Béziera (`overshoot === 0px`).
-- **2026-12-26:** Synteza audio w 100% po stronie `Web Audio API` (start wyciszony, `DynamicsCompressorNode`, stereofoniczny `ConvolverNode` 2 s, dedykowana skala pentatoniczna dla każdego motywu).
+- **2026-12-26 (Faza 2):** Jednoprzebiegowy soft bloom + cienie kontaktowe bezpośrednio w `TILE_FS` (bez ciężkiego multi-pass FBO), 32-pasmowe odbicie na podłodze z `edgeFade`, 4. tryb `DEFRAG` (Złota Spirala) oraz 100% synteza ambient pada i szelestu piasku w `Web Audio API`.

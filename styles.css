@@ -35,6 +35,8 @@ body {
   display: block;
   width: 100vw;
   height: 100dvh;
+  touch-action: none;
+  cursor: pointer;
 }
 
 .control-bar {
@@ -131,7 +133,8 @@ body {
 }
 
 .icon-play,
-.icon-sound-on {
+.icon-sound-on,
+.icon-fs-exit {
   display: none;
 }
 
@@ -148,6 +151,14 @@ body {
 }
 
 #btn-audio[aria-pressed='true'] .icon-sound-on {
+  display: block;
+}
+
+#btn-fullscreen[aria-pressed='true'] .icon-fs-enter {
+  display: none;
+}
+
+#btn-fullscreen[aria-pressed='true'] .icon-fs-exit {
   display: block;
 }
 

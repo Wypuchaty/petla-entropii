@@ -23,6 +23,7 @@
     onImpact: audio ? (energy) => audio.triggerImpact(energy) : null,
     onSnap: audio ? (u, v, id, progress) => audio.triggerSnap(u, v, id, progress) : null,
     onDefragComplete: audio ? () => audio.triggerCompleteChord() : null,
+    onSandBrush: audio ? (intensity, panX) => audio.triggerSandBrush(intensity, panX) : null,
   });
   simulation.rendererMode = renderer.mode;
 
@@ -30,6 +31,7 @@
   const controlBar = document.getElementById('control-bar');
   const btnPause = document.getElementById('btn-pause');
   const btnAudio = document.getElementById('btn-audio');
+  const btnFullscreen = document.getElementById('btn-fullscreen');
   const themeButtons = Array.from(document.querySelectorAll('.theme-btn[data-theme]'));
 
   function syncPauseUi() {
@@ -46,6 +48,30 @@
     const on = Boolean(audio && audio.enabled);
     btnAudio.setAttribute('aria-pressed', on ? 'true' : 'false');
     btnAudio.setAttribute('aria-label', on ? 'Dźwięk włączony (M)' : 'Dźwięk wyłączony (M)');
+  }
+
+  const fullscreenSupported = Boolean(document.fullscreenEnabled && document.documentElement.requestFullscreen);
+
+  function syncFullscreenUi() {
+    if (!btnFullscreen) return;
+    if (!fullscreenSupported) {
+      btnFullscreen.hidden = true;
+      return;
+    }
+    const isFs = Boolean(document.fullscreenElement);
+    btnFullscreen.setAttribute('aria-pressed', isFs ? 'true' : 'false');
+    btnFullscreen.setAttribute('aria-label', isFs ? 'Wyjdź z pełnego ekranu (F)' : 'Pełny ekran (F)');
+    const label = btnFullscreen.querySelector('.ctrl-label');
+    if (label) label.textContent = isFs ? 'Zamknij' : 'Pełny ekran';
+  }
+
+  function toggleFullscreen() {
+    if (!fullscreenSupported) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
   }
 
   function syncThemeUi() {
@@ -138,6 +164,15 @@
     });
   }
 
+  if (btnFullscreen) {
+    btnFullscreen.addEventListener('click', () => {
+      toggleFullscreen();
+      revealBar();
+    });
+  }
+
+  document.addEventListener('fullscreenchange', syncFullscreenUi);
+
   for (let i = 0; i < themeButtons.length; i++) {
     themeButtons[i].addEventListener('click', () => {
       applyTheme(themeButtons[i].dataset.theme);
@@ -148,6 +183,54 @@
   window.addEventListener('pointermove', revealBar, { passive: true });
   window.addEventListener('pointerdown', revealBar, { passive: true });
   window.addEventListener('touchstart', revealBar, { passive: true });
+
+  // Interaktywny ogród zen: kliknięcie w ORDER -> pęknięcie od punktu dotyku,
+  // przesunięcie w REST/FALL -> miękkie rozgarnianie kryształowego piasku
+  let activePointerId = null;
+  let lastPointerX = 0;
+  let lastPointerY = 0;
+
+  canvas.addEventListener('pointerdown', (event) => {
+    if (controlBar && controlBar.contains(event.target)) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    activePointerId = event.pointerId;
+    lastPointerX = x;
+    lastPointerY = y;
+
+    if (simulation.phase === root.PHASES.ORDER) {
+      simulation.triggerFractureAt(x, y);
+    } else if (simulation.phase === root.PHASES.REST || simulation.phase === root.PHASES.FALL) {
+      simulation.applyPointerBrush(x, y, 0, 0);
+    }
+    revealBar();
+  });
+
+  canvas.addEventListener('pointermove', (event) => {
+    if (activePointerId !== null && event.pointerId !== activePointerId) return;
+    if (event.buttons === 0 && event.pointerType === 'mouse' && activePointerId === null) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const dx = x - lastPointerX;
+    const dy = y - lastPointerY;
+    lastPointerX = x;
+    lastPointerY = y;
+
+    if (simulation.phase === root.PHASES.REST || simulation.phase === root.PHASES.FALL) {
+      simulation.applyPointerBrush(x, y, dx, dy);
+    }
+  });
+
+  function clearPointer(event) {
+    if (activePointerId === event.pointerId) {
+      activePointerId = null;
+    }
+  }
+  canvas.addEventListener('pointerup', clearPointer);
+  canvas.addEventListener('pointercancel', clearPointer);
+  canvas.addEventListener('pointerleave', clearPointer);
 
   // Opcjonalny HUD diagnostyczny aktywowany wyłącznie przez ?debug=1
   const params = new URLSearchParams(window.location.search);
@@ -196,6 +279,7 @@
   }
 
   let lastTimestamp = null;
+  let lastBreathMs = 0;
 
   function loop(timestamp) {
     if (lastTimestamp === null) {
@@ -207,6 +291,10 @@
     if (!document.hidden) {
       const dtSeconds = Math.min(frameMs / 1000, 0.05);
       simulation.update(dtSeconds, frameMs);
+      if (audio && timestamp - lastBreathMs > 100) {
+        lastBreathMs = timestamp;
+        audio.updatePhaseBreath(simulation.phase, simulation.atmosphereEnergy);
+      }
       renderer.checkAdaptiveDpr(simulation.avgFps, dtSeconds);
       renderer.render(simulation.getState());
       updateDebugHud();
@@ -234,6 +322,9 @@
     } else if (event.key === 'm' || event.key === 'M') {
       toggleAudio();
       revealBar();
+    } else if (event.key === 'f' || event.key === 'F') {
+      toggleFullscreen();
+      revealBar();
     } else if (event.code === 'Space' || event.key === ' ') {
       event.preventDefault();
       applyPaused(!simulation.paused);
@@ -249,9 +340,20 @@
   window.__entropySetTheme = (themeId) => applyTheme(themeId);
   window.__entropySetPaused = (paused) => applyPaused(paused);
   window.__entropyToggleAudio = () => toggleAudio();
+  window.__entropyToggleFullscreen = () => toggleFullscreen();
+  window.__entropySetDefragMode = (mode) => simulation.setDefragMode(mode);
+  window.__entropyTriggerFracture = (x, y) => simulation.triggerFractureAt(x, y);
+  window.__entropyBrush = (x, y, dx, dy) => simulation.applyPointerBrush(x, y, dx, dy);
+
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('Pętla Entropii: rejestracja Service Workera nie powiodła się:', err);
+    });
+  }
 
   syncPauseUi();
   syncAudioUi();
+  syncFullscreenUi();
   syncThemeUi();
   scheduleHide();
   renderer.render(simulation.getState());

@@ -23,9 +23,13 @@
       shadowColor: 'rgba(3, 5, 10, 0.42)',
       flashColor: '#FFF3D6',
       scannerColor: '#FFE7B3',
+      kintsugiColor: '#F2C97D',
+      dustColor: '#F5D89B',
+      horizonGlow: '#E8C480',
       corners: ['#F2B84B', '#E06D44', '#2FA39A', '#4C74F0'],
       // Ciepła D-pentatonika
       audioScale: [293.66, 329.63, 369.99, 440.0, 493.88, 587.33, 659.25, 739.99, 880.0],
+      audioPadHz: [146.83, 220.0],
       audioFilterHz: 1150,
     },
     ceramic: {
@@ -47,9 +51,13 @@
       shadowColor: 'rgba(8, 6, 4, 0.45)',
       flashColor: '#FBEBD0',
       scannerColor: '#F4D5A6',
+      kintsugiColor: '#F5C76B',
+      dustColor: '#F0D5B0',
+      horizonGlow: '#E5B885',
       corners: ['#D96236', '#E8BC5E', '#2E8F6E', '#4671AD'],
       // Japońska pentatonika Yo (C)
       audioScale: [261.63, 293.66, 349.23, 392.0, 440.0, 523.25, 587.33, 698.46, 783.99],
+      audioPadHz: [130.81, 196.0],
       audioFilterHz: 920,
     },
     aurora: {
@@ -71,9 +79,13 @@
       shadowColor: 'rgba(3, 5, 16, 0.40)',
       flashColor: '#E8FAFF',
       scannerColor: '#7CE8FF',
+      kintsugiColor: '#A4F2FF',
+      dustColor: '#9AE8FF',
+      horizonGlow: '#78D6FF',
       corners: ['#4CC9F0', '#4895EF', '#8A3FFC', '#F72585'],
       // Krystaliczna E-lidyjska pentatonika
       audioScale: [329.63, 369.99, 466.16, 493.88, 622.25, 659.25, 739.99, 932.33, 987.77],
+      audioPadHz: [164.81, 246.94],
       audioFilterHz: 1550,
     },
   };

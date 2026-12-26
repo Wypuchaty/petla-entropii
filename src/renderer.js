@@ -1,8 +1,9 @@
 (function () {
   const root = (window.EntropyLoop = window.EntropyLoop || {});
 
-  const BIN_COUNT = 16;
-  const FLOATS_PER_INSTANCE = 8; // x, y, angle, size, r, g, b, flash
+  const BIN_COUNT = 32;
+  const FLOATS_PER_INSTANCE = 12; // x, y, angle, size, r, g, b, flash, depthAO, spinEnergy, kintsugi, seed
+  const DUST_FLOATS_PER_INSTANCE = 4; // x, y, radius, alpha
 
   function hexToRgb01(hex) {
     const clean = hex.replace('#', '');
@@ -10,14 +11,13 @@
     return [((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
   }
 
-  function hexToRgb255(hex) {
-    const clean = hex.replace('#', '');
-    const num = parseInt(clean, 16);
-    return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
-  }
-
   function clamp01(v) {
     return v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+
+  function pseudoRand(seed) {
+    const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+    return s - Math.floor(s);
   }
 
   function materialToId(material) {
@@ -79,6 +79,8 @@
   uniform vec3 uFloorBottom;
   uniform vec4 uFloorLine;
   uniform vec4 uAmbientGlow;
+  uniform vec3 uHorizonGlow;
+  uniform vec3 uKintsugiColor;
   uniform vec4 uMatrixRect; // left, top, right, bottom (px)
   uniform float uMatrixAlpha;
   uniform float uScannerPos;
@@ -86,6 +88,9 @@
   uniform vec3 uScannerColor;
   uniform float uIsPortrait;
   uniform float uFloorGlowBoost;
+  uniform float uResonanceWave;
+  uniform vec3 uResonanceOrigin; // u, v, radial(0/1)
+  uniform float uTime;
   uniform float uFloorY;
   uniform float uLeftWallX;
   uniform float uRightWallX;
@@ -101,9 +106,10 @@
     float bgDist = length(px - bgCenter) / (length(uResolution) * 0.72);
     vec3 col = mix(uBgInner, uBgOuter, clamp(bgDist, 0.0, 1.0));
 
-    // Subtelna poświata za mozaiką
-    float haloDist = length(px - uGridCenter) / max(1.0, uGridRadius);
-    float halo = pow(max(0.0, 1.0 - haloDist), 1.8) * uAmbientGlow.a;
+    // Oddychająca poświata za mozaiką
+    float haloDist = length(px - uGridCenter) / max(1.0, uGridRadius * 1.08);
+    float breath = 0.92 + 0.08 * sin(uTime * 0.65);
+    float halo = pow(max(0.0, 1.0 - haloDist), 1.85) * uAmbientGlow.a * breath;
     col += uAmbientGlow.rgb * halo;
 
     // Delikatna rama matrycy docelowej (widoczna w FALL/REST/DEFRAG)
@@ -115,8 +121,22 @@
       bool onBorder = (insideX && (abs(px.y - padMin.y) < 0.75 || abs(px.y - padMax.y) < 0.75)) ||
                       (insideY && (abs(px.x - padMin.x) < 0.75 || abs(px.x - padMax.x) < 0.75));
       if (onBorder) {
-        col = mix(col, vec3(0.86, 0.90, 0.98), 0.075 * uMatrixAlpha);
+        col = mix(col, vec3(0.86, 0.90, 0.98), 0.08 * uMatrixAlpha);
       }
+    }
+
+    // Subtelna fala rezonansu w tle przy domknięciu DEFRAG
+    if (uResonanceWave >= 0.0 && uResonanceWave <= 1.45) {
+      vec2 matrixSize = max(vec2(1.0), uMatrixRect.zw - uMatrixRect.xy);
+      vec2 uvM = (px - uMatrixRect.xy) / matrixSize;
+      float metric = uResonanceOrigin.z > 0.5
+        ? length(uvM - uResonanceOrigin.xy) / 0.78
+        : (uvM.x * 0.68 + uvM.y * 0.32);
+      float ringDist = abs(metric - uResonanceWave);
+      float ring = exp(-ringDist * 11.0) * (1.0 - clamp(uResonanceWave / 1.45, 0.0, 1.0));
+      float padMask = smoothstep(-0.35, 0.04, uvM.x) * smoothstep(1.35, 0.96, uvM.x)
+                    * smoothstep(-0.35, 0.04, uvM.y) * smoothstep(1.35, 0.96, uvM.y);
+      col += uKintsugiColor * ring * padMask * 0.16;
     }
 
     // Subtelna, elegancka wiązka skanera światła w DEFRAG Trybie 2
@@ -132,35 +152,105 @@
         float edgeMask = uIsPortrait > 0.5
           ? smoothstep(padMin.x, uMatrixRect.x + 18.0, px.x) * smoothstep(padMax.x, uMatrixRect.z - 18.0, px.x)
           : smoothstep(padMin.y, uMatrixRect.y + 18.0, px.y) * smoothstep(padMax.y, uMatrixRect.w - 18.0, px.y);
-        float softHalo = exp(-dist * 0.036) * 0.17;
-        float crispCore = exp(-dist * 0.52) * 0.36;
+        float softHalo = exp(-dist * 0.032) * 0.19;
+        float crispCore = exp(-dist * 0.52) * 0.38;
         col += uScannerColor * (softHalo + crispCore) * uScannerAlpha * edgeMask;
       }
     }
 
-    // Podłoga i 16-pasmowa łuna odbicia kolorów kopca
+    // Delikatna mgiełka atmosferyczna tuż nad linią horyzontu
+    if (px.y < uFloorY && px.y > uFloorY - 90.0) {
+      float mist = exp(-(uFloorY - px.y) * 0.045);
+      float xCenter = 1.0 - min(1.0, abs(px.x - uResolution.x * 0.5) / (uResolution.x * 0.55));
+      col += uHorizonGlow * mist * (0.025 + 0.03 * xCenter);
+    }
+
+    // Bogatsza podłoga: dwuwarstwowe lustrzane odbicie, cień kontaktowy i linia horyzontu
     if (px.y >= uFloorY) {
-      float fT = clamp((px.y - uFloorY) / max(1.0, uResolution.y - uFloorY), 0.0, 1.0);
+      float dy = px.y - uFloorY;
+      float fT = clamp(dy / max(1.0, uResolution.y - uFloorY), 0.0, 1.0);
       col = mix(uFloorTop, uFloorBottom, fT);
+
+      // Subtelna mikro-tekstura głębi (delikatne poziome smugi odbicia)
+      float ripple = 0.96 + 0.04 * sin(dy * 0.42 + px.x * 0.02 + uTime * 0.35);
 
       float span = max(1.0, uRightWallX - uLeftWallX);
       float tBin = (px.x - uLeftWallX) / span;
-      if (tBin >= -0.05 && tBin <= 1.05) {
-        float yFade = exp(-(px.y - uFloorY) * 0.044);
+      if (tBin >= -0.04 && tBin <= 1.04) {
         float binF = clamp(tBin, 0.0, 0.9999) * float(${BIN_COUNT - 1});
         int i0 = int(floor(binF));
         int i1 = min(${BIN_COUNT - 1}, i0 + 1);
         float frac = fract(binF);
-        vec4 binCol = mix(uFloorBins[i0], uFloorBins[i1], frac);
-        col += binCol.rgb * binCol.a * yFade * (0.50 + uFloorGlowBoost * 0.28);
+        vec4 nearCol = mix(uFloorBins[i0], uFloorBins[i1], frac);
+
+        // Szersze, rozmyte próbkowanie dla miękkiej drugiej warstwy odbicia
+        int lIdx = max(0, i0 - 1);
+        int rIdx = min(${BIN_COUNT - 1}, i1 + 1);
+        vec4 wideCol = (nearCol * 2.0 + uFloorBins[lIdx] + uFloorBins[rIdx]) * 0.25;
+
+        // Cień kontaktowy u samej nasady kopca
+        float contactShadow = exp(-dy * 0.38) * clamp(nearCol.a * 1.45, 0.0, 0.42);
+        col *= (1.0 - contactShadow);
+
+        // Warstwa 1: bliskie, żywe lustrzane odbicie z miękkim wygaszeniem na brzegach kopca
+        float edgeFade = smoothstep(-0.02, 0.06, tBin) * smoothstep(1.02, 0.94, tBin);
+        float yNear = exp(-dy * 0.095);
+        // Warstwa 2: miękkie, rozproszone odbicie w głąb podłogi
+        float yWide = exp(-dy * 0.032);
+        float boost = (0.56 + uFloorGlowBoost * 0.32) * edgeFade;
+
+        col += nearCol.rgb * nearCol.a * yNear * boost * ripple * 0.92;
+        col += wideCol.rgb * wideCol.a * yWide * boost * 0.52;
       }
 
-      if (px.y - uFloorY < 1.2) {
-        col = mix(col, uFloorLine.rgb, uFloorLine.a);
+      // Świetlista linia horyzontu z miękkim blaskiem na środku
+      if (dy < 2.2) {
+        float xMid = 1.0 - min(1.0, abs(px.x - uResolution.x * 0.5) / (uResolution.x * 0.48));
+        float lineFade = exp(-dy * 1.15);
+        col = mix(col, uFloorLine.rgb, uFloorLine.a * lineFade);
+        col += uHorizonGlow * (0.09 + 0.14 * xMid * xMid) * exp(-dy * 1.8);
       }
     }
 
     outColor = vec4(col, 1.0);
+  }`;
+
+  const DUST_VS = `#version 300 es
+  precision highp float;
+
+  layout(location = 0) in vec2 aCorner;
+  layout(location = 1) in vec4 aDust; // x, y, radius, alpha
+
+  uniform vec2 uResolution;
+
+  out vec2 vUv;
+  out float vAlpha;
+
+  void main() {
+    vec2 world = aDust.xy + aCorner * (aDust.z * 2.0);
+    vec2 clip = (world / uResolution) * 2.0 - 1.0;
+    clip.y = -clip.y;
+    gl_Position = vec4(clip, 0.0, 1.0);
+    vUv = aCorner * 2.0; // [-1, 1]
+    vAlpha = aDust.w;
+  }`;
+
+  const DUST_FS = `#version 300 es
+  precision highp float;
+
+  in vec2 vUv;
+  in float vAlpha;
+
+  uniform vec3 uDustColor;
+
+  out vec4 outColor;
+
+  void main() {
+    float r = length(vUv);
+    if (r > 1.0) discard;
+    float soft = pow(1.0 - r, 2.4);
+    float core = exp(-r * r * 10.0) * 0.6;
+    outColor = vec4(uDustColor, (soft * 0.55 + core) * vAlpha);
   }`;
 
   const TILE_VS = `#version 300 es
@@ -169,6 +259,7 @@
   layout(location = 0) in vec2 aCorner;      // [-0.5, 0.5]
   layout(location = 1) in vec4 aPosAngSize;  // x, y, angle, size
   layout(location = 2) in vec4 aColorFlash;  // r, g, b, flash
+  layout(location = 3) in vec4 aMeta;        // depthAO, spinEnergy, kintsugi, seed
 
   uniform vec2 uResolution;
 
@@ -176,12 +267,15 @@
   out vec3 vColor;
   out float vFlash;
   out float vSize;
-  out vec2 vRotCS; // cos, sin
+  out float vAngle;
+  out vec2 vRotCS;
+  out vec4 vMeta;
 
   void main() {
     float c = cos(aPosAngSize.z);
     float s = sin(aPosAngSize.z);
-    float padSize = aPosAngSize.w + 1.5; // margines pod SDF antyaliasing
+    // Margines pod SDF antyaliasing + miękki cień kontaktowy + jednoprzebiegowy soft bloom
+    float padSize = aPosAngSize.w + 7.5;
     vec2 scaled = aCorner * padSize;
     vec2 rotated = vec2(scaled.x * c - scaled.y * s, scaled.x * s + scaled.y * c);
     vec2 world = aPosAngSize.xy + rotated;
@@ -194,7 +288,9 @@
     vColor = aColorFlash.rgb;
     vFlash = aColorFlash.a;
     vSize = aPosAngSize.w;
+    vAngle = aPosAngSize.z;
     vRotCS = vec2(c, s);
+    vMeta = aMeta;
   }`;
 
   const TILE_FS = `#version 300 es
@@ -204,62 +300,122 @@
   in vec3 vColor;
   in float vFlash;
   in float vSize;
+  in float vAngle;
   in vec2 vRotCS;
+  in vec4 vMeta; // depthAO, spinEnergy, kintsugi, seed
 
   uniform float uMaterial; // 0 = metal, 1 = ceramic, 2 = glass
   uniform vec3 uFlashColor;
+  uniform vec3 uKintsugiColor;
+  uniform vec3 uHorizonGlow;
 
   out vec4 outColor;
 
   void main() {
+    float depthAO = vMeta.x;
+    float spinEnergy = vMeta.y;
+    float kintsugi = vMeta.z;
+    float seed = vMeta.w;
+
     float halfSize = vSize * 0.5;
     float radius = clamp(vSize * 0.19, 1.6, 3.2);
-    vec2 q = abs(vLocal) - vec2(halfSize - radius);
+    vec2 inner = vec2(halfSize - radius);
+    vec2 q = abs(vLocal) - inner;
     float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+
+    // Obszar poza bryłą kostki: miękki cień kontaktowy + jednoprzebiegowy soft bloom
+    if (sdf > 0.65) {
+      // Cień kontaktowy lekko przesunięty w dół i w prawo
+      vec2 shQ = abs(vLocal - vec2(1.1, 1.7)) - inner;
+      float shSdf = length(max(shQ, 0.0)) + min(max(shQ.x, shQ.y), 0.0) - radius;
+      float shadowAlpha = exp(-max(0.0, shSdf) * 0.68) * 0.28 * (1.0 - clamp(vFlash * 0.75, 0.0, 0.75));
+
+      // Jednoprzebiegowy soft bloom (aktywny przy błysku, kintsugi, obrocie lub w zorzy)
+      float glassBase = uMaterial > 1.5 ? 0.16 : 0.0;
+      float bloomEnergy = clamp(vFlash * 0.9 + kintsugi * 0.55 + spinEnergy * 0.22 + glassBase, 0.0, 1.2);
+      float bloomFalloff = exp(-sdf * 0.56);
+      float bloomAlpha = bloomFalloff * bloomEnergy * 0.34;
+
+      float totalA = shadowAlpha + bloomAlpha;
+      if (totalA < 0.008) discard;
+
+      vec3 bloomCol = mix(vColor, uKintsugiColor, clamp(kintsugi * 0.85, 0.0, 1.0));
+      bloomCol = mix(bloomCol, uFlashColor, clamp(vFlash * 0.55, 0.0, 0.65));
+      vec3 outC = (bloomCol * bloomAlpha) / max(0.001, totalA);
+      outColor = vec4(outC, clamp(totalA, 0.0, 0.65));
+      return;
+    }
 
     float alpha = 1.0 - smoothstep(-0.6, 0.65, sdf);
     if (alpha < 0.01) discard;
 
-    // Wektor do krawędzi w przestrzeni świata (światło zawsze z lewego górnego rogu)
+    // Wektor do krawędzi w przestrzeni świata (główne światło z lewego górnego rogu)
     vec2 worldN = normalize(vec2(
       vLocal.x * vRotCS.x - vLocal.y * vRotCS.y,
       vLocal.x * vRotCS.y + vLocal.y * vRotCS.x
     ) + 0.0001);
     float lightDir = dot(worldN, normalize(vec2(-0.72, -0.82)));
+    float bounceDir = max(0.0, dot(worldN, vec2(0.0, 1.0)));
 
     // Faza 2.5D przy brzegu mikrokostki
-    float edgeBand = 1.0 - smoothstep(0.0, max(1.5, vSize * 0.22), -sdf);
+    float edgeBand = 1.0 - smoothstep(0.0, max(1.5, vSize * 0.24), -sdf);
     vec3 col = vColor;
 
     // Subtelny gradient głębi po powierzchni kryształka
     float diagShade = clamp((-vLocal.x - vLocal.y) / max(1.0, vSize), -0.5, 0.5);
     col *= 1.0 + diagShade * 0.16;
 
+    // Dynamiczny kątowy błysk (Dynamic Specular) reagujący na obrót i spinEnergy
+    float tiltPhase = vAngle * 2.0 + seed * 3.14159 - 0.65;
+    float specGlint = pow(abs(cos(tiltPhase)), 16.0) * (0.12 + 0.88 * spinEnergy);
+    float sweepLine = exp(-pow(((vLocal.x * 0.65 + vLocal.y * 0.76) / max(1.0, vSize)) - sin(tiltPhase) * 0.38, 2.0) * 26.0);
+
     if (uMaterial < 0.5) {
-      // Metal: wyraźna, ciepła faza świetlna, delikatny połysk szczotkowany i ciemniejszy rant
-      float brush = sin(vLocal.y * 1.9 + vLocal.x * 0.35) * 0.015;
-      col += vec3(0.28, 0.24, 0.18) * max(0.0, lightDir) * edgeBand;
-      col -= vec3(0.20, 0.19, 0.22) * max(0.0, -lightDir) * edgeBand;
-      col += vec3(0.11, 0.095, 0.075) * pow(max(0.0, diagShade + 0.30), 2.8);
+      // Obsidian: anizotropowy połysk szczotkowanego metalu + ciepła faza szampańska
+      float brush = sin(vLocal.y * 2.3 + vLocal.x * 0.28 + seed * 6.0) * 0.018;
+      float aniso = exp(-pow((vLocal.y - sin(vAngle * 1.5) * halfSize * 0.45) / max(1.0, halfSize * 0.42), 2.0));
+      col += vec3(0.32, 0.27, 0.20) * max(0.0, lightDir) * edgeBand;
+      col -= vec3(0.22, 0.20, 0.24) * max(0.0, -lightDir) * edgeBand;
+      col += vec3(0.14, 0.12, 0.09) * pow(max(0.0, diagShade + 0.30), 2.6);
+      col += vec3(0.34, 0.28, 0.19) * (specGlint * 0.65 + aniso * 0.18 * (0.35 + spinEnergy * 0.65));
+      col += vec3(0.16, 0.14, 0.11) * sweepLine * spinEnergy * 0.55;
+      col += uHorizonGlow * bounceDir * edgeBand * 0.12;
       col += vec3(brush);
     } else if (uMaterial < 1.5) {
-      // Ceramika: miękkie, aksamitne szkliwo i ciepły cień
+      // Ceramika: ciepłe szkliwo raku z delikatną fakturą + złote kintsugi przy pękaniu i domknięciu
       float glaze = smoothstep(-halfSize, halfSize * 0.65, -vLocal.y - vLocal.x * 0.35);
-      col += vec3(0.17, 0.145, 0.115) * max(0.0, lightDir) * edgeBand;
-      col -= vec3(0.15, 0.125, 0.105) * max(0.0, -lightDir) * edgeBand;
-      col = mix(col, col * 1.09 + vec3(0.032, 0.026, 0.02), glaze * 0.62);
+      float grain = sin(vLocal.x * 3.1 + seed * 19.0) * cos(vLocal.y * 2.7 - seed * 11.0) * 0.014;
+      col += vec3(0.19, 0.16, 0.12) * max(0.0, lightDir) * edgeBand;
+      col -= vec3(0.16, 0.13, 0.11) * max(0.0, -lightDir) * edgeBand;
+      col = mix(col, col * 1.11 + vec3(0.036, 0.028, 0.02), glaze * 0.62);
+      col += vec3(0.26, 0.21, 0.14) * specGlint * 0.38;
+      // Złote żyłki / krawędzie kintsugi
+      float kintsugiVein = smoothstep(0.54, 0.95, sin((vLocal.x * 0.9 - vLocal.y * 0.7) * 1.1 + seed * 9.0));
+      col += uKintsugiColor * (edgeBand * kintsugi * 1.35 + kintsugiVein * kintsugi * 0.38);
+      col += vec3(grain);
     } else {
-      // Mleczne szkło: świetlista krawędź refrakcyjna i delikatne wewnętrzne rozproszenie
+      // Zorza: mleczne szkło z refrakcją dyspersyjną i wewnętrzną poświatą
       float innerCore = 1.0 - smoothstep(0.0, halfSize * 0.96, length(vLocal));
-      col += vColor * 0.22 * innerCore;
-      col += vec3(0.36, 0.42, 0.50) * max(0.0, lightDir) * edgeBand;
-      col += vec3(0.14, 0.22, 0.30) * edgeBand * 0.65;
-      col += vec3(0.06, 0.09, 0.14) * pow(max(0.0, -lightDir), 2.0) * edgeBand;
-      alpha *= 0.93;
+      col += vColor * (0.26 + spinEnergy * 0.14) * innerCore;
+      col += vec3(0.40, 0.46, 0.54) * max(0.0, lightDir) * edgeBand;
+      // Subtelna dyspersja krawędzi (cyjan / fiolet)
+      vec3 refractTint = mix(vec3(0.12, 0.36, 0.46), vec3(0.32, 0.16, 0.46), clamp(worldN.x * 0.5 + 0.5, 0.0, 1.0));
+      col += refractTint * edgeBand * (0.65 + spinEnergy * 0.35);
+      col += vec3(0.36, 0.48, 0.58) * (specGlint * 0.78 + sweepLine * spinEnergy * 0.68);
+      col += vec3(0.08, 0.11, 0.18) * pow(max(0.0, -lightDir), 2.0) * edgeBand;
+      alpha *= 0.92;
     }
 
-    // Błysk przy drganiu, wskoczeniu na miejsce lub fali światła po mozaice
-    col = mix(col, uFlashColor, clamp(vFlash, 0.0, 0.85));
+    // Subtelne kintsugi w pozostałych motywach przy pękaniu/domknięciu
+    if (uMaterial < 0.5 || uMaterial > 1.5) {
+      col += uKintsugiColor * edgeBand * kintsugi * 0.55;
+    }
+
+    // Pseudo-AO w głębi kopca dla namacalnej trójwymiarowości warstw
+    col *= 1.0 - depthAO * 0.34;
+
+    // Błysk przy drganiu, wskoczeniu na miejsce lub fali rezonansu
+    col = mix(col, uFlashColor, clamp(vFlash, 0.0, 0.86));
 
     outColor = vec4(col, alpha);
   }`;
@@ -286,7 +442,28 @@
       this._floorBins = new Float32Array(BIN_COUNT * 4);
       this._instanceCapacity = 0;
 
+      this._dustCount = 72;
+      this._dustSeeds = null;
+      this._dustData = new Float32Array(this._dustCount * DUST_FLOATS_PER_INSTANCE);
+      this._initDustSeeds(this._dustCount);
+
       this._tryInitWebGL2();
+    }
+
+    _initDustSeeds(count) {
+      this._dustCount = count;
+      const seeds = new Float32Array(count * 6); // u, v, speedX, speedY, radius, phase
+      for (let i = 0; i < count; i++) {
+        const o = i * 6;
+        seeds[o] = pseudoRand(i * 19.3 + 1.1);
+        seeds[o + 1] = pseudoRand(i * 37.7 + 4.3);
+        seeds[o + 2] = (pseudoRand(i * 13.1 + 7.9) - 0.5) * 0.012;
+        seeds[o + 3] = -(0.004 + pseudoRand(i * 29.5 + 2.7) * 0.010);
+        seeds[o + 4] = 1.6 + pseudoRand(i * 41.3 + 5.1) * 3.4;
+        seeds[o + 5] = pseudoRand(i * 53.9 + 9.4) * Math.PI * 2;
+      }
+      this._dustSeeds = seeds;
+      this._dustData = new Float32Array(count * DUST_FLOATS_PER_INSTANCE);
     }
 
     _tryInitWebGL2() {
@@ -304,14 +481,12 @@
         }
 
         const bgProg = createProgram(gl, BG_VS, BG_FS);
+        const dustProg = createProgram(gl, DUST_VS, DUST_FS);
         const tileProg = createProgram(gl, TILE_VS, TILE_FS);
 
         const bgVao = gl.createVertexArray();
 
-        const tileVao = gl.createVertexArray();
-        gl.bindVertexArray(tileVao);
-
-        // Statyczny quad
+        // Wspólny statyczny quad
         const quadVerts = new Float32Array([
           -0.5, -0.5,
           0.5, -0.5,
@@ -323,10 +498,28 @@
         const quadBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
         gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
+
+        // VAO pyłków atmosfery
+        const dustVao = gl.createVertexArray();
+        gl.bindVertexArray(dustVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
         gl.enableVertexAttribArray(0);
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-        // Dynamiczny bufor instancji
+        const dustBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, dustBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, this._dustData.byteLength, gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, DUST_FLOATS_PER_INSTANCE * 4, 0);
+        gl.vertexAttribDivisor(1, 1);
+
+        // VAO mikrokostek
+        const tileVao = gl.createVertexArray();
+        gl.bindVertexArray(tileVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
         const instanceBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuf);
         const stride = FLOATS_PER_INSTANCE * 4;
@@ -339,13 +532,20 @@
         gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16);
         gl.vertexAttribDivisor(2, 1);
 
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 32);
+        gl.vertexAttribDivisor(3, 1);
+
         gl.bindVertexArray(null);
 
         this.gl = gl;
         this.mode = 'webgl2';
         this.bgProg = bgProg;
+        this.dustProg = dustProg;
         this.tileProg = tileProg;
         this.bgVao = bgVao;
+        this.dustVao = dustVao;
+        this.dustBuf = dustBuf;
         this.tileVao = tileVao;
         this.instanceBuf = instanceBuf;
 
@@ -357,6 +557,8 @@
           uFloorBottom: gl.getUniformLocation(bgProg, 'uFloorBottom'),
           uFloorLine: gl.getUniformLocation(bgProg, 'uFloorLine'),
           uAmbientGlow: gl.getUniformLocation(bgProg, 'uAmbientGlow'),
+          uHorizonGlow: gl.getUniformLocation(bgProg, 'uHorizonGlow'),
+          uKintsugiColor: gl.getUniformLocation(bgProg, 'uKintsugiColor'),
           uMatrixRect: gl.getUniformLocation(bgProg, 'uMatrixRect'),
           uMatrixAlpha: gl.getUniformLocation(bgProg, 'uMatrixAlpha'),
           uScannerPos: gl.getUniformLocation(bgProg, 'uScannerPos'),
@@ -364,6 +566,9 @@
           uScannerColor: gl.getUniformLocation(bgProg, 'uScannerColor'),
           uIsPortrait: gl.getUniformLocation(bgProg, 'uIsPortrait'),
           uFloorGlowBoost: gl.getUniformLocation(bgProg, 'uFloorGlowBoost'),
+          uResonanceWave: gl.getUniformLocation(bgProg, 'uResonanceWave'),
+          uResonanceOrigin: gl.getUniformLocation(bgProg, 'uResonanceOrigin'),
+          uTime: gl.getUniformLocation(bgProg, 'uTime'),
           uFloorY: gl.getUniformLocation(bgProg, 'uFloorY'),
           uLeftWallX: gl.getUniformLocation(bgProg, 'uLeftWallX'),
           uRightWallX: gl.getUniformLocation(bgProg, 'uRightWallX'),
@@ -372,10 +577,17 @@
           uFloorBins: gl.getUniformLocation(bgProg, 'uFloorBins'),
         };
 
+        this.dustLoc = {
+          uResolution: gl.getUniformLocation(dustProg, 'uResolution'),
+          uDustColor: gl.getUniformLocation(dustProg, 'uDustColor'),
+        };
+
         this.tileLoc = {
           uResolution: gl.getUniformLocation(tileProg, 'uResolution'),
           uMaterial: gl.getUniformLocation(tileProg, 'uMaterial'),
           uFlashColor: gl.getUniformLocation(tileProg, 'uFlashColor'),
+          uKintsugiColor: gl.getUniformLocation(tileProg, 'uKintsugiColor'),
+          uHorizonGlow: gl.getUniformLocation(tileProg, 'uHorizonGlow'),
         };
 
         gl.enable(gl.BLEND);
@@ -404,6 +616,15 @@
       this.width = nextW;
       this.height = nextH;
       this.dpr = targetDpr;
+
+      const desiredDust = nextH > nextW ? 48 : 72;
+      if (desiredDust !== this._dustCount) {
+        this._initDustSeeds(desiredDust);
+        if (this.gl && this.dustBuf) {
+          this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.dustBuf);
+          this.gl.bufferData(this.gl.ARRAY_BUFFER, this._dustData.byteLength, this.gl.DYNAMIC_DRAW);
+        }
+      }
 
       const bw = Math.round(nextW * targetDpr);
       const bh = Math.round(nextH * targetDpr);
@@ -508,6 +729,10 @@
       const isOrder = state.phase === root.PHASES.ORDER;
       const sweep = state.completeSweep;
       const sheen = state.sheenProgress;
+      const resWave = typeof state.resonanceWave === 'number' ? state.resonanceWave : -1;
+      const resOrig = state.resonanceOrigin || { u: 0.5, v: 0.5, radial: false };
+      const t = state.elapsedTime || 0;
+      const atmoEnergy = state.atmosphereEnergy || 0;
       const span = Math.max(1, layout.rightWallX - layout.leftWallX);
       const floorY = layout.floorY;
 
@@ -528,7 +753,18 @@
         if (b.shudder > 0) flash = b.shudder * 0.45;
         else if (b.snapPulse > 0) flash = b.snapPulse * 0.65;
 
-        if (sweep >= 0) {
+        let kintsugi = b.kintsugi || 0;
+        if (resWave >= 0 && resWave <= 1.45) {
+          const metric = resOrig.radial
+            ? Math.hypot(b.u - resOrig.u, b.v - resOrig.v) / 0.78
+            : b.u * 0.65 + b.v * 0.35;
+          const dist = Math.abs(metric - resWave);
+          if (dist < 0.14) {
+            const w = (1 - dist / 0.14);
+            flash = Math.max(flash, w * 0.58);
+            kintsugi = Math.max(kintsugi, w * 0.92);
+          }
+        } else if (sweep >= 0) {
           const diag = b.u * 0.65 + b.v * 0.35;
           const dist = Math.abs(diag - sweep);
           if (dist < 0.14) flash = Math.max(flash, (1 - dist / 0.14) * 0.52);
@@ -548,14 +784,18 @@
         inst[io + 5] = g;
         inst[io + 6] = bl;
         inst[io + 7] = flash;
+        inst[io + 8] = b.depthAO || 0;
+        inst[io + 9] = b.spinEnergy || 0;
+        inst[io + 10] = kintsugi;
+        inst[io + 11] = b.seed || 0;
 
-        // Agregacja odbicia kopca w 16 pasmach podłogi
+        // Agregacja odbicia kopca w 32 pasmach podłogi
         const distFloor = floorY - (y + b.size * 0.5);
-        if (distFloor < 90 && distFloor > -16) {
+        if (distFloor < 105 && distFloor > -16) {
           let bi = Math.floor(((x - layout.leftWallX) / span) * BIN_COUNT);
           if (bi < 0) bi = 0;
           else if (bi >= BIN_COUNT) bi = BIN_COUNT - 1;
-          const weight = 1 - Math.abs(distFloor) / 90;
+          const weight = 1 - Math.abs(distFloor) / 105;
           const bo = bi * 4;
           bins[bo] += r * weight;
           bins[bo + 1] += g * weight;
@@ -567,17 +807,17 @@
       for (let i = 0; i < BIN_COUNT; i++) {
         const bo = i * 4;
         const w = bins[bo + 3];
-        if (w > 0.2) {
+        if (w > 0.15) {
           bins[bo] /= w;
           bins[bo + 1] /= w;
           bins[bo + 2] /= w;
-          bins[bo + 3] = Math.min(1.0, w * 0.045);
+          bins[bo + 3] = Math.min(1.0, w * 0.085);
         } else {
           bins[bo + 3] = 0;
         }
       }
 
-      // 1. Tło + podłoga + łuna
+      // 1. Tło + podłoga + dwuwarstwowa łuna + linia horyzontu
       gl.useProgram(this.bgProg);
       gl.bindVertexArray(this.bgVao);
 
@@ -587,6 +827,8 @@
       const flBot = hexToRgb01(theme.floorBottom);
       const flLine = this._parseRgbaUniform(theme.floorLine);
       const amb = this._parseRgbaUniform(theme.ambientGlow);
+      const horizonGlow = hexToRgb01(theme.horizonGlow || theme.flashColor);
+      const kintsugiRgb = hexToRgb01(theme.kintsugiColor || theme.flashColor);
       const matrixAlpha = isOrder ? 0 : state.phase === root.PHASES.DEFRAG ? 1.0 : 0.45;
       const scanColor = hexToRgb01(theme.scannerColor || theme.flashColor);
       const glowBoost = state.phase === root.PHASES.REST ? 1.0 : 0.0;
@@ -598,6 +840,8 @@
       gl.uniform3f(this.bgLoc.uFloorBottom, flBot[0], flBot[1], flBot[2]);
       gl.uniform4f(this.bgLoc.uFloorLine, flLine[0], flLine[1], flLine[2], flLine[3]);
       gl.uniform4f(this.bgLoc.uAmbientGlow, amb[0], amb[1], amb[2], amb[3]);
+      gl.uniform3f(this.bgLoc.uHorizonGlow, horizonGlow[0], horizonGlow[1], horizonGlow[2]);
+      gl.uniform3f(this.bgLoc.uKintsugiColor, kintsugiRgb[0], kintsugiRgb[1], kintsugiRgb[2]);
       gl.uniform4f(
         this.bgLoc.uMatrixRect,
         layout.gridLeft,
@@ -611,6 +855,9 @@
       gl.uniform3f(this.bgLoc.uScannerColor, scanColor[0], scanColor[1], scanColor[2]);
       gl.uniform1f(this.bgLoc.uIsPortrait, layout.isPortrait ? 1.0 : 0.0);
       gl.uniform1f(this.bgLoc.uFloorGlowBoost, glowBoost);
+      gl.uniform1f(this.bgLoc.uResonanceWave, resWave);
+      gl.uniform3f(this.bgLoc.uResonanceOrigin, resOrig.u, resOrig.v, resOrig.radial ? 1.0 : 0.0);
+      gl.uniform1f(this.bgLoc.uTime, t);
       gl.uniform1f(this.bgLoc.uFloorY, layout.floorY);
       gl.uniform1f(this.bgLoc.uLeftWallX, layout.leftWallX);
       gl.uniform1f(this.bgLoc.uRightWallX, layout.rightWallX);
@@ -620,7 +867,45 @@
 
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // 2. Wszystkie 1600 mikrokostek w jednym wywołaniu GPU
+      // 2. Ultradelikatne mikro-pyłki światła w tle (oddech atmosfery)
+      const dustSeeds = this._dustSeeds;
+      const dustData = this._dustData;
+      const resBoost = resWave >= 0 && resWave <= 1.2 ? (1 - resWave / 1.2) * 0.12 : 0;
+      const speedMult = 1.0 + atmoEnergy * 1.4;
+      for (let i = 0; i < this._dustCount; i++) {
+        const so = i * 6;
+        const u0 = dustSeeds[so];
+        const v0 = dustSeeds[so + 1];
+        const vx = dustSeeds[so + 2] * speedMult;
+        const vy = dustSeeds[so + 3] * speedMult;
+        const radius = dustSeeds[so + 4];
+        const phase = dustSeeds[so + 5];
+
+        let du = (u0 + t * vx + Math.sin(t * 0.35 + phase) * 0.012) % 1;
+        if (du < 0) du += 1;
+        let dv = (v0 + t * vy) % 1;
+        if (dv < 0) dv += 1;
+
+        const twinkle = 0.55 + 0.45 * Math.sin(t * 1.1 + phase);
+        const alpha = (0.14 + atmoEnergy * 0.18 + resBoost) * twinkle;
+
+        const dOut = i * DUST_FLOATS_PER_INSTANCE;
+        dustData[dOut] = du * state.width;
+        dustData[dOut + 1] = dv * layout.floorY;
+        dustData[dOut + 2] = radius;
+        dustData[dOut + 3] = alpha;
+      }
+
+      const dustColor = hexToRgb01(theme.dustColor || theme.flashColor);
+      gl.useProgram(this.dustProg);
+      gl.bindVertexArray(this.dustVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dustBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, dustData);
+      gl.uniform2f(this.dustLoc.uResolution, state.width, state.height);
+      gl.uniform3f(this.dustLoc.uDustColor, dustColor[0], dustColor[1], dustColor[2]);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this._dustCount);
+
+      // 3. Wszystkie mikrokostki w jednym wywołaniu GPU
       gl.useProgram(this.tileProg);
       gl.bindVertexArray(this.tileVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
@@ -630,6 +915,8 @@
       gl.uniform2f(this.tileLoc.uResolution, state.width, state.height);
       gl.uniform1f(this.tileLoc.uMaterial, materialToId(theme.material));
       gl.uniform3f(this.tileLoc.uFlashColor, flashRgb[0], flashRgb[1], flashRgb[2]);
+      gl.uniform3f(this.tileLoc.uKintsugiColor, kintsugiRgb[0], kintsugiRgb[1], kintsugiRgb[2]);
+      gl.uniform3f(this.tileLoc.uHorizonGlow, horizonGlow[0], horizonGlow[1], horizonGlow[2]);
 
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
     }
