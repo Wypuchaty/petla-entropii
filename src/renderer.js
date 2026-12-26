@@ -109,7 +109,6 @@
   uniform float uRightWallX;
   uniform vec2 uGridCenter;
   uniform float uGridRadius;
-  uniform float uFormType;
   uniform vec2 uLightPos;
   uniform float uAtmoEnergy;
   uniform vec4 uAudioBands; // bass, mid, treble, energy
@@ -157,63 +156,13 @@
     float halo = pow(max(0.0, 1.0 - haloDist), 2.0) * uAmbientGlow.a * breath * (1.0 + uAtmoEnergy * 0.28);
     col += uAmbientGlow.rgb * halo * 1.25;
 
-    // Precyzyjna, architektoniczna rama dopasowana do wszystkich 6 form rzeźby (0..5)
+    // Precyzyjna, architektoniczna rama pełnoekranowego Monolitu
     if (uMatrixAlpha > 0.001) {
-      float borderMask = 0.0;
       vec2 mSize = max(vec2(1.0), uMatrixRect.zw - uMatrixRect.xy);
-      float minDim = min(mSize.x, mSize.y);
-
-      if (uFormType < 0.5) {
-        // 0: Monolit (prostokąt)
-        vec2 halfR = mSize * 0.5 + vec2(7.5);
-        vec2 dBox = abs(px - uGridCenter) - halfR;
-        float sdfBox = length(max(dBox, 0.0)) + min(max(dBox.x, dBox.y), 0.0);
-        borderMask = 1.0 - smoothstep(0.0, 1.15, abs(sdfBox));
-      } else if (uFormType < 1.5) {
-        // 1: Zaćmienie (okrąg)
-        float ringR = minDim * 0.52 + 8.0;
-        borderMask = 1.0 - smoothstep(0.0, 1.2, abs(length(px - uGridCenter) - ringR));
-      } else if (uFormType < 2.5) {
-        // 2: Spirala Fibonacciego (okrąg + delikatna wewnętrzna aureola)
-        float distC = length(px - uGridCenter);
-        float ringOuter = minDim * 0.52 + 8.0;
-        float ringInner = ringOuter * 0.618;
-        float m1 = 1.0 - smoothstep(0.0, 1.15, abs(distC - ringOuter));
-        float m2 = (1.0 - smoothstep(0.0, 1.0, abs(distC - ringInner))) * 0.48;
-        borderMask = max(m1, m2);
-      } else if (uFormType < 3.5) {
-        // 3: Kryształowy Diament (romb)
-        float rx = mSize.x * 0.45 + 10.0;
-        float ry = mSize.y * 0.52 + 10.0;
-        float dDiam = (abs(px.x - uGridCenter.x) / rx + abs(px.y - uGridCenter.y) / ry - 1.0) * min(rx, ry);
-        borderMask = 1.0 - smoothstep(0.0, 1.45, abs(dDiam));
-      } else if (uFormType < 4.5) {
-        // 4: Węzeł Torusa / Wstęga Möbiusa 3D (podwójna elipsa / owal architektoniczny)
-        vec2 dp = px - uGridCenter;
-        float ca = cos(0.32);
-        float sa = sin(0.32);
-        vec2 p1 = vec2(dp.x * ca - dp.y * sa, dp.x * sa + dp.y * ca);
-        vec2 p2 = vec2(dp.x * ca + dp.y * sa, -dp.x * sa + dp.y * ca);
-        float rx = mSize.x * 0.49 + 9.0;
-        float ry = mSize.y * 0.34 + 9.0;
-        float d1 = abs(length(p1 / vec2(rx, ry)) - 1.0) * min(rx, ry);
-        float d2 = abs(length(p2 / vec2(rx * 0.94, ry * 1.16)) - 1.0) * min(rx, ry);
-        float m1 = 1.0 - smoothstep(0.0, 1.25, d1);
-        float m2 = (1.0 - smoothstep(0.0, 1.25, d2)) * 0.72;
-        borderMask = max(m1, m2);
-      } else {
-        // 5: Świątynny Łuk / Sakralna Mandala (podwójna mandala + subtelna rozeta/łuk)
-        vec2 dp = px - uGridCenter;
-        float distC = length(dp);
-        float ang = atan(dp.y, dp.x);
-        float outerR = minDim * 0.51 + 8.0;
-        float rosette = outerR * (0.80 + 0.045 * cos(ang * 12.0 + uTime * 0.08));
-        float innerArch = outerR * 0.56;
-        float mOuter = 1.0 - smoothstep(0.0, 1.15, abs(distC - outerR));
-        float mRosette = (1.0 - smoothstep(0.0, 1.25, abs(distC - rosette))) * 0.68;
-        float mInner = (1.0 - smoothstep(0.0, 1.05, abs(distC - innerArch))) * 0.42;
-        borderMask = max(mOuter, max(mRosette, mInner));
-      }
+      vec2 halfR = mSize * 0.5 + vec2(2.5);
+      vec2 dBox = abs(px - uGridCenter) - halfR;
+      float sdfBox = length(max(dBox, 0.0)) + min(max(dBox.x, dBox.y), 0.0);
+      float borderMask = 1.0 - smoothstep(0.0, 1.15, abs(sdfBox));
 
       if (borderMask > 0.001) {
         col = mix(col, uHorizonGlow, 0.14 * borderMask * uMatrixAlpha);
@@ -1105,7 +1054,6 @@
           uRightWallX: gl.getUniformLocation(bgProg, 'uRightWallX'),
           uGridCenter: gl.getUniformLocation(bgProg, 'uGridCenter'),
           uGridRadius: gl.getUniformLocation(bgProg, 'uGridRadius'),
-          uFormType: gl.getUniformLocation(bgProg, 'uFormType'),
           uLightPos: gl.getUniformLocation(bgProg, 'uLightPos'),
           uAtmoEnergy: gl.getUniformLocation(bgProg, 'uAtmoEnergy'),
           uAudioBands: gl.getUniformLocation(bgProg, 'uAudioBands'),
@@ -1673,7 +1621,6 @@
       gl.uniform1f(this.bgLoc.uRightWallX, layout.rightWallX);
       gl.uniform2f(this.bgLoc.uGridCenter, layout.gridCenterX, layout.gridCenterY);
       gl.uniform1f(this.bgLoc.uGridRadius, Math.max(layout.gridWidth, layout.gridHeight) * 0.9);
-      gl.uniform1f(this.bgLoc.uFormType, state.sculptureForm || 0);
       gl.uniform2f(this.bgLoc.uLightPos, this._lightX, this._lightY);
       gl.uniform1f(this.bgLoc.uAtmoEnergy, atmoEnergy);
       gl.uniform4f(this.bgLoc.uAudioBands, audioBass, audioMid, audioTreble, audioEnergy);

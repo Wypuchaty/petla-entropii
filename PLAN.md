@@ -1,7 +1,7 @@
 # Plan projektu: petla-entropii
 
 - **Data utworzenia:** 2026-12-26
-- **Status:** Gotowe (Faza 0–6 ukończone i zweryfikowane, live HTTPS PWA)
+- **Status:** Gotowe (Faza 0–7 ukończone, live HTTPS PWA)
 - **Cel:** Relaksacyjna aplikacja wyświetlająca hipnotyczną pętlę 4 faz (`ORDER → FALL → REST → DEFRAG`) jako **Kryształowy Piasek / Mikro-defragmentator** (1600 mikrokostek na desktopie / 1512 w pionie na telefonie) renderowany w **WebGL2 Instancing** (z automatycznym fallbackiem na Canvas 2D), własną fizyką granularną Zero-GC i 100% syntezą **Web Audio API**.
 
 ## Architektura (3 warstwy, zero zewnętrznych zależności)
@@ -67,6 +67,12 @@ Dodatkowo:
 - [x] Podbicie cache w `sw.js` do `petla-entropii-v6.0` z poprawnym cachowaniem subpathów dla GitHub Pages (`/petla-entropii/`).
 - [x] Weryfikacja w przeglądarce (`1280×720` + `390×844`): `0` błędów, `webgl2`, `restΔ 0px`, `over 0px`, `mic=on`, `wl=on`, poprawny margines `f0` na mobile.
 - [x] Publikacja online jako HTTPS PWA na GitHub Pages: `https://wypuchaty.github.io/petla-entropii/`.
+
+### Faza 7 — Pełnoekranowy Monolit (usunięcie pozostałych kształtów)
+- [x] Dynamiczny układ siatki wypełniający cały ekran (`~1350` kostek w pionie / `~1550` w poziomie) z ciasnymi marginesami, zmiennoprzecinkowym `blockSize` (bez `Math.floor`), `cellSize = blockSize * 1.05` i `minDist = blockSize * 0.84`.
+- [x] Całkowite usunięcie kształtów 1–5 (`Zaćmienie`, `Spirala`, `Diament`, `Möbius/Torus`, `Mandala`) z `src/simulation.js`, `src/renderer.js` (`uFormType`), `src/main.js` (skrót `G`, `localStorage`), `src/audio.js` (`SCULPTURE_VOICINGS[1..5]`) i `README.md`.
+- [x] Podbicie cache `sw.js` do `petla-entropii-v7.0`.
+- [x] Weryfikacja wizualna w przeglądarce (`390×844` + `1280×720`) oraz publikacja na GitHub Pages.
 
 ## Decyzje
 

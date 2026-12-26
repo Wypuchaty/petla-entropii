@@ -23,14 +23,11 @@
     }
   }
 
-  function saveSettings(themeId, sculptureForm) {
+  function saveSettings(themeId) {
     try {
       window.localStorage.setItem(
         SETTINGS_KEY,
-        JSON.stringify({
-          themeId,
-          sculptureForm: ((sculptureForm | 0) % 6 + 6) % 6,
-        })
+        JSON.stringify({ themeId })
       );
     } catch (_) {}
   }
@@ -38,15 +35,12 @@
   const saved = loadSettings();
   const initialThemeId =
     saved.themeId && root.THEMES && root.THEMES[saved.themeId] ? saved.themeId : 'obsidian';
-  const initialSculptureForm = Number.isInteger(saved.sculptureForm)
-    ? ((saved.sculptureForm % 6) + 6) % 6
-    : 0;
 
   const renderer = new root.EntropyRenderer(canvas);
   renderer.resize(initialWidth, initialHeight);
 
   const audio = root.EntropyAudio
-    ? new root.EntropyAudio({ themeId: initialThemeId, sculptureForm: initialSculptureForm })
+    ? new root.EntropyAudio({ themeId: initialThemeId })
     : null;
   const reactive = root.EntropyAudioReactive ? new root.EntropyAudioReactive() : null;
 
@@ -54,10 +48,9 @@
     width: initialWidth,
     height: initialHeight,
     themeId: initialThemeId,
-    initialSculptureForm,
     onPhaseChange: (phase) => {
       if (phase === root.PHASES.ORDER) {
-        saveSettings(simulation.themeId, simulation.sculptureForm);
+        saveSettings(simulation.themeId);
       }
     },
     onImpact: audio ? (energy) => audio.triggerImpact(energy) : null,
@@ -276,7 +269,7 @@
   function applyTheme(themeId) {
     simulation.setTheme(themeId);
     if (audio) audio.setTheme(simulation.themeId);
-    saveSettings(simulation.themeId, simulation.sculptureForm);
+    saveSettings(simulation.themeId);
     syncThemeUi();
     renderer.render(simulation.getState());
   }
@@ -396,16 +389,6 @@
     },
     { passive: true }
   );
-
-  function applySculptureForm(formIndex) {
-    simulation.setSculptureForm(formIndex);
-    if (audio && typeof audio.setSculptureForm === 'function') {
-      audio.setSculptureForm(simulation.sculptureForm);
-    }
-    saveSettings(simulation.themeId, simulation.sculptureForm);
-    renderer.render(simulation.getState());
-    updateDebugHud();
-  }
 
   // Interaktywny ogród zen: kliknięcie w ORDER -> pęknięcie od punktu dotyku,
   // przesunięcie w REST/FALL -> miękkie rozgarnianie kryształowego piasku,
@@ -529,7 +512,7 @@
     const audioState = audio ? audio.getStateLabel() : 'n/a';
     const micState = reactive ? reactive.getStateLabel() : 'n/a';
     const wlState = wakeLockSentinel ? 'on' : 'off';
-    debugEl.textContent = `${s.phase}${s.paused ? '(P)' : ''} | ${s.fps} FPS | maxFrame ${s.maxFrameMs}ms | restΔ ${s.maxRestDeltaPx}px | over ${s.maxDefragOvershootPx}px | c${s.cycleCount}/m${s.defragMode}/f${s.sculptureForm} | ${s.themeId} | ${s.blockCount} | ${renderer.mode} dpr=${renderer.dpr} | audio=${audioState} | mic=${micState} | wl=${wlState}`;
+    debugEl.textContent = `${s.phase}${s.paused ? '(P)' : ''} | ${s.fps} FPS | maxFrame ${s.maxFrameMs}ms | restΔ ${s.maxRestDeltaPx}px | over ${s.maxDefragOvershootPx}px | c${s.cycleCount}/m${s.defragMode} | ${s.themeId} | ${s.blockCount} | ${renderer.mode} dpr=${renderer.dpr} | audio=${audioState} | mic=${micState} | wl=${wlState}`;
   }
 
   function handleResize() {
@@ -566,7 +549,7 @@
       simulation.update(dtSeconds, frameMs);
       if (audio && timestamp - lastBreathMs > 100) {
         lastBreathMs = timestamp;
-        audio.updatePhaseBreath(simulation.phase, simulation.atmosphereEnergy, simulation.sculptureForm);
+        audio.updatePhaseBreath(simulation.phase, simulation.atmosphereEnergy);
       }
       renderer.checkAdaptiveDpr(simulation.avgFps, dtSeconds);
       renderer.render(simulation.getState());
@@ -606,10 +589,6 @@
     } else if (event.key === 'f' || event.key === 'F') {
       toggleFullscreen();
       revealBar();
-    } else if (event.key === 'g' || event.key === 'G') {
-      const nextForm = (simulation.sculptureForm + 1) % 6;
-      applySculptureForm(nextForm);
-      revealBar();
     } else if (event.code === 'Space' || event.key === ' ') {
       event.preventDefault();
       applyPaused(!simulation.paused);
@@ -637,7 +616,6 @@
   };
   window.__entropyToggleFullscreen = () => toggleFullscreen();
   window.__entropySetDefragMode = (mode) => simulation.setDefragMode(mode);
-  window.__entropySetForm = (form) => applySculptureForm(form);
   window.__entropyTriggerFracture = (x, y) => simulation.triggerFractureAt(x, y);
   window.__entropyBrush = (x, y, dx, dy) => simulation.applyPointerBrush(x, y, dx, dy);
   window.__entropyHoldSingularity = (x, y, active) => simulation.setSingularityHold(x, y, active);

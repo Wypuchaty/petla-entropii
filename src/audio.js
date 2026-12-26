@@ -7,32 +7,20 @@
   const BRUSH_COOLDOWN_MS = 52;
   const HOVER_CHIME_COOLDOWN_MS = 140;
 
-  // 6 subtelnych, otwartych układów harmonicznych (Eno / Sakamoto: kwinty, nony, lidyjskie/doryckie)
-  const SCULPTURE_VOICINGS = [
-    // 0: Monolit — otwarta kwinta + oktawa, architektoniczna cisza
-    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.0, levelC: 0.14, filterBias: -25, reverbBias: 0.0, lfoHz: 0.055 },
-    // 1: Zaćmienie — zawieszona nona, ciemniejsze ciepło i głębszy ogon
-    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.2449, levelC: 0.17, filterBias: -55, reverbBias: 0.08, lfoHz: 0.042 },
-    // 2: Spirala Fibonacciego — dorycka seksta + nona, organiczne światło
-    { ratioA: 1.0, ratioB: 1.6818, ratioC: 2.2449, levelC: 0.16, filterBias: 20, reverbBias: 0.04, lfoHz: 0.075 },
-    // 3: Kryształowy Diament — lidyjska #11 w górnym rejestrze
-    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.8284, levelC: 0.12, filterBias: 60, reverbBias: 0.06, lfoHz: 0.085 },
-    // 4: Wstęga Möbiusa / Węzeł Torusa — kwartalno-septymowa przestrzeń
-    { ratioA: 1.0, ratioB: 1.3348, ratioC: 1.8877, levelC: 0.16, filterBias: 10, reverbBias: 0.11, lfoHz: 0.05 },
-    // 5: Świątynny Łuk / Sakralna Mandala — otwarta kwinta + wielka decyma
-    { ratioA: 1.0, ratioB: 1.4983, ratioC: 2.5198, levelC: 0.15, filterBias: -15, reverbBias: 0.14, lfoHz: 0.038 },
-  ];
-
-  function normalizeFormIndex(formIndex) {
-    const n = Math.floor(Number(formIndex));
-    if (!Number.isFinite(n)) return 0;
-    return ((n % SCULPTURE_VOICINGS.length) + SCULPTURE_VOICINGS.length) % SCULPTURE_VOICINGS.length;
-  }
+  // Bazowy, architektoniczny voicing dla pełnoekranowego Monolitu (otwarta kwinta + oktawa)
+  const MONOLITH_VOICING = {
+    ratioA: 1.0,
+    ratioB: 1.4983,
+    ratioC: 2.0,
+    levelC: 0.14,
+    filterBias: -25,
+    reverbBias: 0.0,
+    lfoHz: 0.055,
+  };
 
   class EntropyAudio {
     constructor(options = {}) {
       this.themeId = options.themeId || 'obsidian';
-      this.sculptureForm = normalizeFormIndex(options.sculptureForm || 0);
       this.enabled = false;
       this.paused = false;
       this.pageHidden = false;
@@ -185,7 +173,7 @@
       const theme = this._getTheme();
       const padHz = theme.audioPadHz || [146.83, 220.0];
       const baseHz = padHz[0];
-      const voicing = SCULPTURE_VOICINGS[this.sculptureForm];
+      const voicing = MONOLITH_VOICING;
 
       const padFilter = ctx.createBiquadFilter();
       padFilter.type = 'lowpass';
@@ -328,7 +316,7 @@
       const tc = Math.max(0.05, timeConstant || 1.1);
       const padHz = this._getTheme().audioPadHz || [146.83, 220.0];
       const baseHz = padHz[0];
-      const voicing = SCULPTURE_VOICINGS[this.sculptureForm] || SCULPTURE_VOICINGS[0];
+      const voicing = MONOLITH_VOICING;
 
       this.padOscA.frequency.setTargetAtTime(baseHz * voicing.ratioA - 0.35, now, tc);
       this.padOscB.frequency.setTargetAtTime(baseHz * voicing.ratioB + 0.45, now, tc);
@@ -406,22 +394,7 @@
       }
     }
 
-    setSculptureForm(formIndex) {
-      const next = normalizeFormIndex(formIndex);
-      if (next === this.sculptureForm) return;
-      this.sculptureForm = next;
-      this._applyVoicing(1.15);
-    }
-
-    updatePhaseBreath(phase, atmosphereEnergy, sculptureForm) {
-      if (typeof sculptureForm === 'number' && Number.isFinite(sculptureForm)) {
-        const nextForm = normalizeFormIndex(sculptureForm);
-        if (nextForm !== this.sculptureForm) {
-          this.sculptureForm = nextForm;
-          this._applyVoicing(1.15);
-        }
-      }
-
+    updatePhaseBreath(phase, atmosphereEnergy) {
       if (!this.ctx || !this.padGain || !this.padFilter) return;
       if (!this.enabled || this.paused || this.pageHidden || this.ctx.state !== 'running') {
         this.padGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.35);
@@ -432,7 +405,7 @@
       }
 
       const energy = Math.max(0, Math.min(1, atmosphereEnergy || 0));
-      const voicing = SCULPTURE_VOICINGS[this.sculptureForm] || SCULPTURE_VOICINGS[0];
+      const voicing = MONOLITH_VOICING;
       let targetGain = 0.038;
       let targetCutoff = 360;
 

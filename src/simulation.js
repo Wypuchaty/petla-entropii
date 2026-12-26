@@ -13,10 +13,6 @@
   };
 
   const DEFAULT_CONFIG = {
-    desktopCols: 50,
-    desktopRows: 32,
-    portraitCols: 28,
-    portraitRows: 54,
     orderDuration: 2.7,
     fallReleaseSpan: 1.08,
     fallSettleHold: 0.45,
@@ -96,11 +92,6 @@
       this.restIdleTimer = 0;
       this.restExtraDuration = 0;
       this.forcedDefragMode = null;
-      this.sculptureForm = 0; // 0=Monolit, 1=Zaćmienie, 2=Spirala Fibonacciego, 3=Diament, 4=Wstęga Möbiusa/Torus, 5=Świątynny Łuk/Mandala
-      this._initialSculptureForm = Number.isInteger(options.initialSculptureForm)
-        ? ((options.initialSculptureForm % 6) + 6) % 6
-        : 0;
-      this.forcedForm = null;
       this.formVersion = 0;
       this.audioBass = 0;
       this.audioMid = 0;
@@ -173,29 +164,30 @@
 
     _computeLayout(width, height) {
       const isPortrait = height > width;
-      const cols = isPortrait ? this.config.portraitCols : this.config.desktopCols;
-      const rows = isPortrait ? this.config.portraitRows : this.config.desktopRows;
+      const padX = clamp(Math.round(Math.min(width, height) * 0.012), 4, 12);
+      const padTop = clamp(Math.round(Math.min(width, height) * 0.012), 4, 12);
+      const floorH = clamp(Math.round(height * 0.024), 10, 22);
+      const floorY = height - floorH;
+      const padBottom = 4;
 
-      const sidePad = Math.max(20, width * (isPortrait ? 0.08 : 0.1));
-      const maxGridW = Math.min(width - sidePad * 2, isPortrait ? 520 : 860);
-      const maxGridH = Math.min(height * (isPortrait ? 0.56 : 0.5), isPortrait ? 560 : 450);
-      const gap = 1.5;
+      const availW = Math.max(120, width - padX * 2);
+      const availH = Math.max(120, floorY - padTop - padBottom);
+      const targetCount = isPortrait ? 1350 : 1550;
+      const idealPitch = Math.sqrt((availW * availH) / targetCount);
 
-      const sizeByW = (maxGridW - (cols - 1) * gap) / cols;
-      const sizeByH = (maxGridH - (rows - 1) * gap) / rows;
-      const blockSize = Math.floor(clamp(Math.min(sizeByW, sizeByH), 7, 15));
+      const cols = Math.max(12, Math.round(availW / idealPitch));
+      const rows = Math.max(10, Math.round(availH / (availW / cols)));
+      const pitch = Math.min(availW / cols, availH / rows);
+      const gap = clamp(pitch * 0.105, 1.1, 2.4);
+      const blockSize = Math.max(6, pitch - gap);
 
       const gridWidth = cols * blockSize + (cols - 1) * gap;
       const gridHeight = rows * blockSize + (rows - 1) * gap;
-      const gridLeft = Math.round((width - gridWidth) * 0.5);
-      const gridTop = Math.round(
-        clamp(height * (isPortrait ? 0.135 : 0.11), 24, Math.max(40, height * (isPortrait ? 0.22 : 0.18) - gridHeight * 0.08))
-      );
-      const floorY = Math.round(height - clamp(height * 0.075, 34, 64));
+      const gridLeft = (width - gridWidth) * 0.5;
+      const gridTop = padTop + (availH - gridHeight) * 0.5;
 
-      // Szeroka niecka — kopiec rozlewa się w naturalny, szeroki stożek piasku
-      const leftWallX = Math.max(14, Math.round(width * 0.04));
-      const rightWallX = Math.min(width - 14, Math.round(width * 0.96));
+      const leftWallX = 2;
+      const rightWallX = width - 2;
 
       return {
         width,
@@ -283,23 +275,18 @@
       }
 
       // Alokacja płaskiego spatial-hasha Zero-GC (Int32Array)
-      const cellSize = blockSize * 1.15;
+      const cellSize = blockSize * 1.05;
       this.hashCols = Math.max(4, Math.ceil(this.width / cellSize) + 2);
       this.hashRows = Math.max(4, Math.ceil(this.height / cellSize) + 2);
       this.cellHead = new Int32Array(this.hashCols * this.hashRows);
       this.cellNext = new Int32Array(count);
 
-      const startForm = this.forcedForm !== null ? this.forcedForm : this._initialSculptureForm;
-      this.sculptureForm = startForm;
-      this._assignSculptureTargets(startForm, true);
+      this._assignMonolithTargets(true);
 
       this.phase = PHASES.ORDER;
       this.phaseTime = 0;
       this.settleTimer = 0;
       this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 5;
-      const nextForm = this.forcedForm !== null ? this.forcedForm : (startForm + 1) % 6;
-      this._assignSculptureTargets(nextForm, false);
-      this.sculptureForm = startForm;
       this.scannerPos = -1;
       this.scannerAlpha = 0;
       this.defragCompleteFired = false;
@@ -320,243 +307,23 @@
       this.sparkLife.fill(0);
     }
 
-    _assignSculptureTargets(formIndex, snapPositions) {
-      const form = ((formIndex | 0) % 6 + 6) % 6;
-      this.sculptureForm = form;
+    _assignMonolithTargets(snapPositions) {
       this.formVersion += 1;
 
       const blocks = this.blocks;
       const count = blocks.length;
-      const { cols, rows, blockSize, gap, gridLeft, gridTop, gridWidth, gridCenterX, floorY, leftWallX, rightWallX } = this.layout;
-      const minX = Math.max(leftWallX + blockSize * 1.5, blockSize * 2);
-      const maxX = Math.min(rightWallX - blockSize * 1.5, this.width - blockSize * 2);
-      const minY = gridTop;
-      const maxY = Math.max(minY + 80, floorY - blockSize * 4.5);
-      const availW = Math.max(80, maxX - minX);
-      const availH = Math.max(80, maxY - minY);
-      const safeCenterX = (minX + maxX) * 0.5;
-      const safeCenterY = minY + availH * 0.48;
-      const maxR = Math.min(gridWidth * 0.46, availW * 0.46, availH * 0.46);
+      const { cols, rows, blockSize, gap, gridLeft, gridTop } = this.layout;
 
-      if (form === 0) {
-        // Forma 0: Monolit (klasyczna tafla z reliefem 3D)
-        for (let i = 0; i < count; i++) {
-          const b = blocks[i];
-          const u = cols > 1 ? b.col / (cols - 1) : 0.5;
-          const v = rows > 1 ? b.row / (rows - 1) : 0.5;
-          b.u = u;
-          b.v = v;
-          b.targetX = clamp(gridLeft + b.col * (blockSize + gap) + blockSize * 0.5, minX, maxX);
-          b.targetY = clamp(gridTop + b.row * (blockSize + gap) + blockSize * 0.5, minY, maxY);
-          b.targetZ = Math.sin(u * Math.PI) * Math.sin(v * Math.PI) * 5;
-          b.targetAngle = 0;
-        }
-      } else if (form === 1) {
-        // Forma 1: Zaćmienie (monumentalny pierścień z obsydianu i złota)
-        const innerR = maxR * 0.42;
-        const outerR = maxR * 1.0;
-        const ringSpacing = Math.max(blockSize * 1.08, 9.5);
-        const numRings = Math.max(5, Math.round((outerR - innerR) / ringSpacing));
-        let sumR = 0;
-        const radii = new Float32Array(numRings);
-        for (let r = 0; r < numRings; r++) {
-          const frac = numRings > 1 ? r / (numRings - 1) : 0.5;
-          radii[r] = innerR + frac * (outerR - innerR);
-          sumR += radii[r];
-        }
-        let assigned = 0;
-        for (let r = 0; r < numRings; r++) {
-          const isLast = r === numRings - 1;
-          let ringCount = isLast ? count - assigned : Math.round((radii[r] / sumR) * count);
-          if (ringCount < 1) ringCount = 1;
-          if (assigned + ringCount > count) ringCount = count - assigned;
-          const radius = radii[r];
-          const phaseShift = r * 0.14;
-          for (let k = 0; k < ringCount; k++) {
-            const b = blocks[assigned++];
-            const theta = (k / ringCount) * Math.PI * 2 + phaseShift;
-            const tx = clamp(safeCenterX + Math.cos(theta) * radius, minX, maxX);
-            const ty = clamp(safeCenterY + Math.sin(theta) * radius, minY, maxY);
-            b.targetX = tx;
-            b.targetY = ty;
-            b.targetZ = Math.sin(theta * 2.0 + r * 0.5) * 8;
-            b.targetAngle = theta;
-            b.u = clamp((tx - (safeCenterX - maxR)) / Math.max(1, 2 * maxR), 0, 1);
-            b.v = clamp((ty - (safeCenterY - maxR)) / Math.max(1, 2 * maxR), 0, 1);
-          }
-        }
-      } else if (form === 2) {
-        // Forma 2: Spirala Fibonacciego (Phyllotaxis — Złoty Kąt)
-        const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
-        for (let i = 0; i < count; i++) {
-          const b = blocks[i];
-          const t = (i + 0.5) / count;
-          const radius = maxR * 0.98 * Math.sqrt(t);
-          const theta = i * GOLDEN_ANGLE;
-          const tx = clamp(safeCenterX + Math.cos(theta) * radius, minX, maxX);
-          const ty = clamp(safeCenterY + Math.sin(theta) * radius, minY, maxY);
-          b.targetX = tx;
-          b.targetY = ty;
-          b.targetZ = (1 - t) * 20 - 8;
-          b.targetAngle = theta + Math.PI * 0.25;
-          b.u = clamp((tx - (safeCenterX - maxR)) / Math.max(1, 2 * maxR), 0, 1);
-          b.v = clamp((ty - (safeCenterY - maxR)) / Math.max(1, 2 * maxR), 0, 1);
-        }
-      } else if (form === 3) {
-        // Forma 3: Kryształowy Diament (zagnieżdżony architektoniczny romb)
-        const rx = Math.min(availW * 0.44, maxR * 1.08);
-        const ry = Math.min(availH * 0.46, maxR * 0.99);
-        let assigned = 0;
-        const maxLayers = 32;
-        const layerCounts = new Int32Array(maxLayers);
-        let weightSum = 0;
-        for (let l = 1; l <= maxLayers; l++) weightSum += l;
-        for (let l = 0; l < maxLayers && assigned < count; l++) {
-          const isLast = l === maxLayers - 1;
-          let n = isLast ? count - assigned : Math.max(4, Math.round(((l + 1) / weightSum) * count));
-          if (assigned + n > count) n = count - assigned;
-          layerCounts[l] = n;
-          assigned += n;
-        }
-        assigned = 0;
-        for (let l = 0; l < maxLayers && assigned < count; l++) {
-          const n = layerCounts[l];
-          if (n <= 0) continue;
-          const scale = (l + 1) / maxLayers;
-          for (let k = 0; k < n; k++) {
-            const b = blocks[assigned++];
-            const p = (k / n) * 4;
-            const side = Math.floor(p);
-            const f = p - side;
-            let nx = 0;
-            let ny = 0;
-            if (side === 0) { nx = f; ny = -1 + f; }
-            else if (side === 1) { nx = 1 - f; ny = f; }
-            else if (side === 2) { nx = -f; ny = 1 - f; }
-            else { nx = -1 + f; ny = -f; }
-            const tx = clamp(safeCenterX + nx * rx * scale, minX, maxX);
-            const ty = clamp(safeCenterY + ny * ry * scale, minY, maxY);
-            b.targetX = tx;
-            b.targetY = ty;
-            b.targetZ = (1 - scale) * 22 - 8;
-            b.targetAngle = Math.PI * 0.25;
-            b.u = clamp((tx - (safeCenterX - rx)) / Math.max(1, 2 * rx), 0, 1);
-            b.v = clamp((ty - (safeCenterY - ry)) / Math.max(1, 2 * ry), 0, 1);
-          }
-        }
-      } else if (form === 4) {
-        // Forma 4: Wstęga Möbiusa / Węzeł Torusa 3D (p=2, q=3)
-        // Wielowarstwowa wstęga rzeźbiarska z przeplataniem warstw głębi Z i kątami stycznymi
-        const strands = 9;
-        const perStrand = Math.ceil(count / strands);
-        const knotRx = Math.min(availW * 0.43, maxR * 1.18);
-        const knotRy = Math.min(availH * 0.41, maxR * 0.88);
-        const tubeR = 0.34;
-        const baseR = 0.66;
-        const tilt = 0.38;
-        const cosTilt = Math.cos(tilt);
-        const sinTilt = Math.sin(tilt);
-        const normScale = 1.0 / (baseR + tubeR + 0.14);
-
-        for (let i = 0; i < count; i++) {
-          const b = blocks[i];
-          const strandIdx = i % strands;
-          const stepIdx = (i / strands) | 0;
-          const sFrac = strands > 1 ? (strandIdx / (strands - 1)) * 2 - 1 : 0; // -1..1 szerokość wstęgi
-          const t = (stepIdx / Math.max(1, perStrand)) * Math.PI * 2 + strandIdx * 0.015;
-
-          const p = 2;
-          const q = 3;
-          const rMod = baseR + tubeR * Math.cos(q * t);
-          const kx = rMod * Math.cos(p * t);
-          const ky = rMod * Math.sin(p * t);
-          const kz = tubeR * Math.sin(q * t) * 1.15;
-
-          // Pochodna styczna wzdłuż węzła dla orientacji fasetek i szerokości wstęgi
-          const eps = 0.02;
-          const rMod2 = baseR + tubeR * Math.cos(q * (t + eps));
-          const kx2 = rMod2 * Math.cos(p * (t + eps));
-          const ky2 = rMod2 * Math.sin(p * (t + eps));
-          const kz2 = tubeR * Math.sin(q * (t + eps)) * 1.15;
-
-          // Rzut 3/4 (lekki przechył osi X dla ekspozycji warstw głębi)
-          const py = ky * cosTilt - kz * sinTilt;
-          const pz = ky * sinTilt + kz * cosTilt;
-          const py2 = ky2 * cosTilt - kz2 * sinTilt;
-
-          const dx = kx2 - kx;
-          const dy = py2 - py;
-          const dLen = Math.max(0.0001, Math.hypot(dx, dy));
-          const nx = -dy / dLen;
-          const ny = dx / dLen;
-
-          // Skręt Möbiusa wzdłuż szerokości wstęgi
-          const twist = Math.cos(t * 1.5);
-          const ribbonWidth = 0.135;
-          const ox = nx * sFrac * ribbonWidth * (0.48 + 0.52 * Math.abs(twist));
-          const oy = ny * sFrac * ribbonWidth * (0.48 + 0.52 * Math.abs(twist));
-          const oz = Math.sin(t * 1.5) * sFrac * 0.22;
-
-          const tx = clamp(safeCenterX + (kx + ox) * normScale * knotRx, minX, maxX);
-          const ty = clamp(safeCenterY + (py + oy) * normScale * knotRy, minY, maxY);
-
-          b.targetX = tx;
-          b.targetY = ty;
-          b.targetZ = (pz + oz) * 34;
-          b.targetAngle = Math.atan2(dy, dx);
-          b.u = clamp((tx - (safeCenterX - knotRx)) / Math.max(1, 2 * knotRx), 0, 1);
-          b.v = clamp((ty - (safeCenterY - knotRy)) / Math.max(1, 2 * knotRy), 0, 1);
-        }
-      } else {
-        // Forma 5: Świątynny Łuk / Sakralna Mandala (koncentryczna rozeta z warstwowym reliefem Z)
-        const numRings = 11;
-        let weightSum = 0;
-        const ringWeights = new Float32Array(numRings);
-        for (let r = 0; r < numRings; r++) {
-          ringWeights[r] = 0.22 + (r / (numRings - 1)) * 1.4;
-          weightSum += ringWeights[r];
-        }
-
-        const petals = 12;
-        const maxMandalaR = maxR * 0.99;
-        let assigned = 0;
-
-        for (let r = 0; r < numRings && assigned < count; r++) {
-          const isLast = r === numRings - 1;
-          let ringCount = isLast ? count - assigned : Math.max(8, Math.round((ringWeights[r] / weightSum) * count));
-          if (assigned + ringCount > count) ringCount = count - assigned;
-
-          const ringFrac = numRings > 1 ? r / (numRings - 1) : 0;
-          const baseRad = maxMandalaR * (0.14 + ringFrac * 0.82);
-          const petalAmp =
-            r === 0 || r === numRings - 1
-              ? 0.0
-              : (r % 2 === 0 ? 0.09 : 0.065) * Math.sin(ringFrac * Math.PI);
-          const phaseShift = r % 2 === 0 ? 0 : Math.PI / petals;
-          const layerZ = (r % 2 === 0 ? 1 : -1) * (10 + (1 - ringFrac) * 12);
-
-          for (let k = 0; k < ringCount; k++) {
-            const b = blocks[assigned++];
-            const theta = (k / ringCount) * Math.PI * 2 + phaseShift;
-            const lobe = Math.cos(theta * petals) * petalAmp;
-            const archBoost = 1.0 + lobe;
-            const rad = baseRad * archBoost;
-
-            // Subtelne wyciągnięcie sakralnego łuku ku górze
-            const rx = Math.cos(theta) * rad;
-            const ry = Math.sin(theta) * rad * (0.94 + (theta > Math.PI ? 0.06 : 0));
-
-            const tx = clamp(safeCenterX + rx, minX, maxX);
-            const ty = clamp(safeCenterY + ry, minY, maxY);
-
-            b.targetX = tx;
-            b.targetY = ty;
-            b.targetZ = layerZ + Math.cos(theta * petals) * 8;
-            b.targetAngle = theta + (r % 2 === 0 ? Math.PI * 0.5 : 0);
-            b.u = clamp((tx - (safeCenterX - maxMandalaR)) / Math.max(1, 2 * maxMandalaR), 0, 1);
-            b.v = clamp((ty - (safeCenterY - maxMandalaR)) / Math.max(1, 2 * maxMandalaR), 0, 1);
-          }
-        }
+      for (let i = 0; i < count; i++) {
+        const b = blocks[i];
+        const u = cols > 1 ? b.col / (cols - 1) : 0.5;
+        const v = rows > 1 ? b.row / (rows - 1) : 0.5;
+        b.u = u;
+        b.v = v;
+        b.targetX = gridLeft + b.col * (blockSize + gap) + blockSize * 0.5;
+        b.targetY = gridTop + b.row * (blockSize + gap) + blockSize * 0.5;
+        b.targetZ = Math.sin(u * Math.PI) * Math.sin(v * Math.PI) * 5;
+        b.targetAngle = 0;
       }
 
       if (snapPositions) {
@@ -782,9 +549,9 @@
       const count = blocks.length;
       const { floorY, leftWallX, rightWallX, blockSize } = this.layout;
       const half = blockSize * 0.5;
-      const minDist = blockSize * 0.94;
+      const minDist = blockSize * 0.84;
       const minDistSq = minDist * minDist;
-      const cellSize = blockSize * 1.15;
+      const cellSize = blockSize * 1.05;
       const invCell = 1 / cellSize;
 
       const hashCols = this.hashCols;
@@ -1016,8 +783,7 @@
       this.resonanceWave = -1;
       this.defragCompleteFired = false;
       this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 5;
-      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 6;
-      this._assignSculptureTargets(nextForm, false);
+      this._assignMonolithTargets(false);
       this.scannerPos = -1;
       this.scannerAlpha = 0;
       this.singularity.active = false;
@@ -1643,7 +1409,7 @@
           this.defragCompleteFired = true;
           this.completeSweep = 0;
           this.resonanceWave = 0;
-          this.resonanceOrigin = { u: 0.5, v: 0.5, radial: this.defragMode === 3 || this.sculptureForm > 0 };
+          this.resonanceOrigin = { u: 0.5, v: 0.5, radial: this.defragMode === 3 };
           this.triggerShockwave(
             this.layout.gridCenterX / Math.max(1, this.width),
             this.layout.gridCenterY / Math.max(1, this.height),
@@ -1915,25 +1681,6 @@
       this.defragMode = m;
     }
 
-    setSculptureForm(formIndex) {
-      if (formIndex === null || formIndex === undefined) {
-        this.forcedForm = null;
-        return this.sculptureForm;
-      }
-      const f = ((formIndex | 0) % 6 + 6) % 6;
-      this.forcedForm = f;
-      const snap = this.phase === PHASES.ORDER;
-      this._assignSculptureTargets(f, snap);
-      if (snap) {
-        this.triggerShockwave(
-          this.layout.gridCenterX / Math.max(1, this.width),
-          this.layout.gridCenterY / Math.max(1, this.height),
-          0.62
-        );
-      }
-      return f;
-    }
-
     setAudioReactive(bass, mid, treble, energy) {
       const b = clamp(Number.isFinite(bass) ? bass : 0, 0, 1);
       const m = clamp(Number.isFinite(mid) ? mid : 0, 0, 1);
@@ -1968,7 +1715,6 @@
         atmosphereEnergy: this.atmosphereEnergy,
         audioReactive: this._audioOut,
         defragMode: this.defragMode,
-        sculptureForm: this.sculptureForm,
         formVersion: this.formVersion,
         shockwave: this.shockwave,
         singularity: sOut,
@@ -2006,7 +1752,6 @@
         restDisturbed: this.restDisturbed,
         cycleCount: this.cycleCount,
         defragMode: this.defragMode,
-        sculptureForm: this.sculptureForm,
         paused: this.paused,
         themeId: this.themeId,
         blockCount: this.blocks.length,
