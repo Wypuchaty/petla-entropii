@@ -10,6 +10,8 @@ Relaksacyjna aplikacja z gatunku kinetycznej sztuki generatywnej (`ORDER → FAL
 - **Kinowa optyka WebGL2 (60 FPS):** **Thin-Film Interference** (mikro-irydescencja krawędzi i anizotropowe złoto), **Depth-of-Field (soft bokeh)** dla bliskich kryształów w osi `Z`, **FBO Quarter-Res Kawase Bloom**, **anamorphic horizontal glint**, **ACES Filmic Tone Mapping**, żywe lustro podłogi reagujące na lecące kryształy i iskry, soczewkowa **fala uderzeniowa** z mikro-dyspersją oraz ulepszone wolumetryczne światło galeryjne.
 - **Interaktywny ogród zen:** ruch myszą nad `ORDER` wywołuje kinetyczną falę 3D fasetek z alikwotami mis tybetańskich; kliknięcie w `ORDER` rozbija taflę z wybuchającymi iskrami; przeciągnięcie w `REST`/`FALL` miękko rozgarnia kryształki; **przytrzymanie (hold > 240 ms)** w `REST`/`FALL` tworzy **grawitacyjną osobliwość**, wokół której wirują kryształy.
 - **Generatywne audio Web Audio API (Brian Eno / Ryuichi Sakamoto):** startuje wyciszony; po włączeniu ewoluuje harmonię pada dla każdej z 6 rzeźb, gra aksamitne alikwoty mis tybetańskich / szklanej harfy pod kursorem w `ORDER`, głęboki rezonans dla osobliwości, szelest piasku i pogłos stereo `4.1 s`.
+- **Mobilna magia i pamięć ustawień:** żyroskop (`DeviceOrientation`) steruje paralaksą kamery i reflektorem galeryjnym na telefonie (z obsługą zgody iOS), `Screen Wake Lock API` utrzymuje wybudzony ekran podczas kontemplacji, a `localStorage` zapamiętuje ostatni motyw i formę rzeźby (z pełnym poszanowaniem Autoplay Policy — dźwięk nadal startuje wyciszony).
+- **Opcjonalny tryb Audio-Reactive (100% lokalnie):** przycisk mikrofonu lub skrót `R` aktywuje analizator `AnalyserNode` (`getUserMedia`, zero danych w sieć); wygładzone pasma bas / środek / góra subtelnie modulują oddech rzeźby 3D, żyły złota/kintsugi/zorzy, kaustykę bazaltu i mikro-pyłki.
 - **Minimalny interfejs i PWA:** dyskretny pasek na dole chowa się po ~3 s bezruchu; aplikacja działa offline i można ją zainstalować na telefonie („Dodaj do ekranu głównego”).
 - **Wydajność:** Zero-GC, 1 `drawArraysInstanced` dla wszystkich mikrokostek, lekki pass pyłków, adaptacyjny bezpiecznik DPR, fallback Canvas 2D, pauza na `visibilitychange`.
 
@@ -22,12 +24,18 @@ Relaksacyjna aplikacja z gatunku kinetycznej sztuki generatywnej (`ORDER → FAL
 | Grawitacyjna osobliwość | Przytrzymanie (`> 240 ms`) w `REST` lub `FALL` |
 | Pauza / Wznów | Ikona pauzy lub `Spacja` |
 | Dźwięk Wł. / Wył. | Ikona głośnika lub `M` |
+| Tryb Audio-Reactive (mikrofon) | Ikona mikrofonu lub `R` |
 | Pełny ekran | Ikona pełnego ekranu lub `F` |
 | Zmiana rzeźby (6 form 3D) | `G` (lub automatycznie co cykl) |
 | Zmiana motywu | Kropki kolorów lub `1`, `2`, `3` |
 | HUD diagnostyczny | Dopisz `?debug=1` do adresu URL |
 
-## Uruchomienie (1 kliknięciem)
+## Wersja online (HTTPS PWA)
+
+Gotowa instalacja PWA do otwarcia na telefonie lub komputerze:
+`https://wypuchaty.github.io/petla-entropii/`
+
+## Uruchomienie lokalne (1 kliknięciem)
 
 1. Na Windows uruchom dwukrotnie [start.bat](./start.bat).
 2. Przeglądarka otworzy się automatycznie pod adresem: `http://localhost:8765`

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#090B10" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Pętla Entropii" />
     <link rel="manifest" href="./manifest.json" />
@@ -59,6 +59,28 @@
           <path d="M15.8 9.2a4.3 4.3 0 0 1 0 5.6M18.6 6.8a7.8 7.8 0 0 1 0 10.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
         </svg>
         <span class="ctrl-label">Dźwięk</span>
+      </button>
+
+      <button
+        type="button"
+        id="btn-reactive"
+        class="ctrl-btn"
+        data-action="reactive"
+        aria-pressed="false"
+        aria-label="Tryb Audio-Reactive wyłączony (R)"
+        title="Reakcja na muzykę z otoczenia (R)"
+      >
+        <svg class="icon icon-mic-off" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 14.2a2.8 2.8 0 0 0 2.8-2.8V7.2a2.8 2.8 0 0 0-5.6 0v4.2a2.8 2.8 0 0 0 2.8 2.8z" />
+          <path d="M6.8 11.4a5.2 5.2 0 0 0 10.4 0M12 16.6v3.2m-3 0h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+          <path d="M5 5 19 19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+        <svg class="icon icon-mic-on" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 14.2a2.8 2.8 0 0 0 2.8-2.8V7.2a2.8 2.8 0 0 0-5.6 0v4.2a2.8 2.8 0 0 0 2.8 2.8z" />
+          <path d="M6.8 11.4a5.2 5.2 0 0 0 10.4 0M12 16.6v3.2m-3 0h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+          <path d="M18.8 8.4a7.4 7.4 0 0 1 0 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <span class="ctrl-label">Reaktywny</span>
       </button>
 
       <button

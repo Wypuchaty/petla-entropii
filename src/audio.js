@@ -734,5 +734,190 @@
     }
   }
 
+  class EntropyAudioReactive {
+    constructor() {
+      this.active = false;
+      this.status = 'off'; // 'off' | 'on' | 'denied' | 'unavailable'
+      this.ctx = null;
+      this.stream = null;
+      this.source = null;
+      this.analyser = null;
+      this._freqData = new Uint8Array(128);
+      this.bands = { bass: 0, mid: 0, treble: 0, energy: 0 };
+      this._supported = Boolean(
+        navigator.mediaDevices &&
+          typeof navigator.mediaDevices.getUserMedia === 'function' &&
+          typeof (window.AudioContext || window.webkitAudioContext) === 'function'
+      );
+      if (!this._supported) {
+        this.status = 'unavailable';
+      }
+    }
+
+    async enable() {
+      if (this.active) return { ok: true, status: this.status };
+      if (!this._supported) {
+        this.status = 'unavailable';
+        return { ok: false, reason: 'unavailable' };
+      }
+
+      let stream = null;
+      try {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: true,
+            },
+          });
+        } catch (err) {
+          if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+            throw err;
+          }
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
+
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.82;
+
+        // Nigdy nie łączymy z ctx.destination — zero sprzężenia zwrotnego i 100% lokalnie
+        source.connect(analyser);
+
+        this.stream = stream;
+        this.ctx = ctx;
+        this.source = source;
+        this.analyser = analyser;
+        if (this._freqData.length !== analyser.frequencyBinCount) {
+          this._freqData = new Uint8Array(analyser.frequencyBinCount);
+        }
+        this.active = true;
+        this.status = 'on';
+        return { ok: true, status: this.status };
+      } catch (err) {
+        if (stream) {
+          const tracks = stream.getTracks();
+          for (let i = 0; i < tracks.length; i++) tracks[i].stop();
+        }
+        this.active = false;
+        const isDenied =
+          err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError');
+        this.status = isDenied ? 'denied' : 'unavailable';
+        return { ok: false, reason: this.status };
+      }
+    }
+
+    disable() {
+      this.active = false;
+      if (this.source) {
+        try {
+          this.source.disconnect();
+        } catch (_) {}
+        this.source = null;
+      }
+      this.analyser = null;
+      if (this.stream) {
+        const tracks = this.stream.getTracks();
+        for (let i = 0; i < tracks.length; i++) {
+          try {
+            tracks[i].stop();
+          } catch (_) {}
+        }
+        this.stream = null;
+      }
+      if (this.ctx) {
+        const ctx = this.ctx;
+        this.ctx = null;
+        if (typeof ctx.close === 'function' && ctx.state !== 'closed') {
+          ctx.close().catch(() => {});
+        }
+      }
+      if (this._supported) {
+        this.status = 'off';
+      }
+    }
+
+    async toggle() {
+      if (this.active) {
+        this.disable();
+        return { active: false, status: this.status };
+      }
+      const res = await this.enable();
+      return { active: Boolean(res.ok && this.active), status: this.status };
+    }
+
+    _smoothBand(current, target, dt) {
+      const rate = target > current ? 5.2 : 2.2;
+      const k = dt >= 1 ? 1 : Math.min(1, dt * rate);
+      const next = current + (target - current) * k;
+      return next < 0.001 ? 0 : next;
+    }
+
+    sample(dt) {
+      const stepDt = Math.max(0.001, Math.min(0.05, Number.isFinite(dt) ? dt : 1 / 60));
+      const b = this.bands;
+
+      if (!this.active || !this.analyser || !this.ctx || this.ctx.state !== 'running') {
+        b.bass = this._smoothBand(b.bass, 0, stepDt);
+        b.mid = this._smoothBand(b.mid, 0, stepDt);
+        b.treble = this._smoothBand(b.treble, 0, stepDt);
+        b.energy = this._smoothBand(b.energy, 0, stepDt);
+        return b;
+      }
+
+      const data = this._freqData;
+      this.analyser.getByteFrequencyData(data);
+
+      // Bas: bin 0 (0.5x waga) + bins 1..4
+      let bassSum = data[0] * 0.5;
+      for (let i = 1; i <= 4; i++) bassSum += data[i];
+      const rawBass = bassSum / (4.5 * 255);
+
+      // Środek: bins 5..18
+      let midSum = 0;
+      for (let i = 5; i <= 18; i++) midSum += data[i];
+      const rawMid = midSum / (14 * 255);
+
+      // Góra: bins 19..56
+      let trebleSum = 0;
+      for (let i = 19; i <= 56; i++) trebleSum += data[i];
+      const rawTreble = trebleSum / (38 * 255);
+
+      // Próg szumu (noise gate) + delikatna kompresja zakresu dla szlachetnej reakcji
+      const gate = 0.08;
+      const scaleBand = (v, mult) => {
+        if (v <= gate) return 0;
+        const norm = (v - gate) / (1 - gate);
+        const out = Math.pow(norm, 0.85) * mult;
+        return out > 1 ? 1 : out;
+      };
+
+      const targetBass = scaleBand(rawBass, 1.35);
+      const targetMid = scaleBand(rawMid, 1.45);
+      const targetTreble = scaleBand(rawTreble, 1.65);
+      const targetEnergy = Math.min(1, targetBass * 0.48 + targetMid * 0.34 + targetTreble * 0.18);
+
+      b.bass = this._smoothBand(b.bass, targetBass, stepDt);
+      b.mid = this._smoothBand(b.mid, targetMid, stepDt);
+      b.treble = this._smoothBand(b.treble, targetTreble, stepDt);
+      b.energy = this._smoothBand(b.energy, targetEnergy, stepDt);
+      return b;
+    }
+
+    getStateLabel() {
+      if (!this._supported) return 'n/a';
+      return this.status;
+    }
+  }
+
   root.EntropyAudio = EntropyAudio;
+  root.EntropyAudioReactive = EntropyAudioReactive;
 })();

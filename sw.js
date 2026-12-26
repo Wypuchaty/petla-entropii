@@ -1,4 +1,4 @@
-const CACHE_NAME = 'petla-entropii-v5.0';
+const CACHE_NAME = 'petla-entropii-v6.0';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -45,7 +45,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  const cacheKey = url.pathname === '/' ? './index.html' : url.pathname;
+  const cacheKey = url.pathname.endsWith('/') ? './index.html' : event.request;
 
   event.respondWith(
     fetch(event.request)

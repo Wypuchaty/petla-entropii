@@ -134,6 +134,7 @@ body {
 
 .icon-play,
 .icon-sound-on,
+.icon-mic-on,
 .icon-fs-exit {
   display: none;
 }
@@ -152,6 +153,23 @@ body {
 
 #btn-audio[aria-pressed='true'] .icon-sound-on {
   display: block;
+}
+
+#btn-reactive[aria-pressed='true'] {
+  border-color: rgba(230, 196, 132, 0.42);
+  color: #f3e4c6;
+}
+
+#btn-reactive[aria-pressed='true'] .icon-mic-off {
+  display: none;
+}
+
+#btn-reactive[aria-pressed='true'] .icon-mic-on {
+  display: block;
+}
+
+#btn-reactive.is-denied {
+  opacity: 0.58;
 }
 
 #btn-fullscreen[aria-pressed='true'] .icon-fs-enter {

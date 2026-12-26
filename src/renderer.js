@@ -112,6 +112,7 @@
   uniform float uFormType;
   uniform vec2 uLightPos;
   uniform float uAtmoEnergy;
+  uniform vec4 uAudioBands; // bass, mid, treble, energy
   uniform vec4 uSingularity; // x, y, radius, strength (px, px, px, 0..1)
   uniform vec4 uFloorBins[${BIN_COUNT}];
 
@@ -147,12 +148,12 @@
     float beam3 = exp(-pow((rayAngle - (targetAngle - 0.22 + drift * 0.5)) * 8.6, 2.0));
     float beamAtt = exp(-rayLen / max(1.0, length(uResolution) * 0.86));
     float rayShaft = 0.86 + 0.14 * sin(rayAngle * 16.0 + uTime * 0.34);
-    float hazeBoost = 1.0 + uAtmoEnergy * 0.42;
+    float hazeBoost = 1.0 + uAtmoEnergy * 0.42 + uAudioBands.y * 0.24;
     col += uSpotColor * (beam1 * 0.054 + beam2 * 0.028 + beam3 * 0.018) * beamAtt * rayShaft * hazeBoost;
 
     // Oddychająca poświata za rzeźbą (powolny cykl ~12 s)
     float haloDist = length(bgPx - uGridCenter) / max(1.0, uGridRadius * 1.14);
-    float breath = 0.90 + 0.10 * sin(uTime * 0.52);
+    float breath = 0.90 + 0.10 * sin(uTime * 0.52) + uAudioBands.x * 0.20;
     float halo = pow(max(0.0, 1.0 - haloDist), 2.0) * uAmbientGlow.a * breath * (1.0 + uAtmoEnergy * 0.28);
     col += uAmbientGlow.rgb * halo * 1.25;
 
@@ -290,7 +291,7 @@
       float cWave1 = sin(px.x * 0.032 + dy * 0.14 + uTime * cSpeed + singWarp);
       float cWave2 = cos(px.x * 0.021 - dy * 0.19 - uTime * (cSpeed * 0.74) - singWarp * 0.65);
       float causticBase = smoothstep(-0.35, 0.92, cWave1 * cWave2);
-      float caustic = 0.86 + causticBase * (0.16 + uAtmoEnergy * 0.18 + singWarp * 0.09);
+      float caustic = 0.86 + causticBase * (0.16 + uAtmoEnergy * 0.18 + singWarp * 0.09 + uAudioBands.x * 0.20 + uAudioBands.y * 0.14);
 
       float span = max(1.0, uRightWallX - uLeftWallX);
       float tBin = (px.x - uLeftWallX) / span;
@@ -458,6 +459,7 @@
   uniform vec3 uSpotColor;
   uniform vec2 uLightPos;
   uniform float uTime;
+  uniform vec4 uAudioBands; // bass, mid, treble, energy
 
   out vec4 outColor;
 
@@ -556,7 +558,7 @@
     float fresnel = pow(1.0 - NdotV, 3.0);
 
     // Oddychający nurt płynnego złota w żyłach (powolny rytm)
-    float veinFlow = 0.82 + 0.30 * sin(vWorldPos.x * 0.013 + vWorldPos.y * 0.009 - uTime * 1.15);
+    float veinFlow = 0.82 + 0.30 * sin(vWorldPos.x * 0.013 + vWorldPos.y * 0.009 - uTime * 1.15) + uAudioBands.y * 0.42;
     float depthShade = 1.0 - clamp(vDepthZ / 260.0, -0.14, 0.22);
 
     vec3 col = vColor;
@@ -636,7 +638,7 @@
     }
 
     // Złote / świetliste krawędzie przy pękaniu i domknięciu
-    col += uKintsugiColor * edgeMask * kintsugi * 0.84;
+    col += uKintsugiColor * edgeMask * (kintsugi * 0.84 + uAudioBands.z * accent * 0.22);
 
     // Zwiewny połysk na krążku bokeh dla kryształów najbliżej kamery
     if (nearBokeh > 0.01) {
@@ -864,6 +866,11 @@
       this._camY = 0;
       this._lightX = 640;
       this._lightY = 240;
+      this._tiltX = 0;
+      this._tiltY = 0;
+      this._tiltTargetX = 0;
+      this._tiltTargetY = 0;
+      this._tiltActive = false;
 
       this._instanceData = new Float32Array(0);
       this._floorBins = new Float32Array(BIN_COUNT * 4);
@@ -1101,6 +1108,7 @@
           uFormType: gl.getUniformLocation(bgProg, 'uFormType'),
           uLightPos: gl.getUniformLocation(bgProg, 'uLightPos'),
           uAtmoEnergy: gl.getUniformLocation(bgProg, 'uAtmoEnergy'),
+          uAudioBands: gl.getUniformLocation(bgProg, 'uAudioBands'),
           uSingularity: gl.getUniformLocation(bgProg, 'uSingularity'),
           uFloorBins: gl.getUniformLocation(bgProg, 'uFloorBins'),
         };
@@ -1120,6 +1128,7 @@
           uSpotColor: gl.getUniformLocation(tileProg, 'uSpotColor'),
           uLightPos: gl.getUniformLocation(tileProg, 'uLightPos'),
           uTime: gl.getUniformLocation(tileProg, 'uTime'),
+          uAudioBands: gl.getUniformLocation(tileProg, 'uAudioBands'),
         };
 
         this.trailLoc = {
@@ -1355,6 +1364,19 @@
       ];
     }
 
+    setDeviceTilt(nx, ny, active) {
+      this._tiltActive = Boolean(active);
+      if (!this._tiltActive) {
+        this._tiltTargetX = 0;
+        this._tiltTargetY = 0;
+        return;
+      }
+      const x = Number.isFinite(nx) ? Math.max(-1, Math.min(1, nx)) : 0;
+      const y = Number.isFinite(ny) ? Math.max(-1, Math.min(1, ny)) : 0;
+      this._tiltTargetX = x;
+      this._tiltTargetY = y;
+    }
+
     _renderWebGL2(state, theme) {
       const gl = this.gl;
       const blocks = state.blocks;
@@ -1374,6 +1396,11 @@
       const resOrig = state.resonanceOrigin || { u: 0.5, v: 0.5, radial: false };
       const t = state.elapsedTime || 0;
       const atmoEnergy = state.atmosphereEnergy || 0;
+      const ar = state.audioReactive;
+      const audioBass = ar ? ar.bass || 0 : 0;
+      const audioMid = ar ? ar.mid || 0 : 0;
+      const audioTreble = ar ? ar.treble || 0 : 0;
+      const audioEnergy = ar ? ar.energy || 0 : 0;
       const span = Math.max(1, layout.rightWallX - layout.leftWallX);
       const floorY = layout.floorY;
 
@@ -1382,22 +1409,33 @@
       const horizonGlow = hexToRgb01(theme.horizonGlow || theme.flashColor);
       const spotColor = hexToRgb01(theme.spotColor || theme.flashColor);
 
-      // Płynna paralaksa kamery i ruchomy reflektor galeryjny śledzący kursor (lub leniwa ósemka)
+      // Płynna paralaksa kamery i ruchomy reflektor galeryjny (kursor / żyroskop / leniwa ósemka)
+      this._tiltX += (this._tiltTargetX - this._tiltX) * 0.08;
+      this._tiltY += (this._tiltTargetY - this._tiltY) * 0.08;
+
       const targetCamX = state.hoverActive
         ? ((state.hoverX / Math.max(1, state.width)) - 0.5) * 28
-        : Math.sin(t * 0.28) * 10;
+        : this._tiltActive
+          ? this._tiltX * 26
+          : Math.sin(t * 0.28) * 10;
       const targetCamY = state.hoverActive
         ? ((state.hoverY / Math.max(1, state.height)) - 0.5) * 18
-        : Math.cos(t * 0.21) * 7;
+        : this._tiltActive
+          ? this._tiltY * 18
+          : Math.cos(t * 0.21) * 7;
       this._camX += (targetCamX - this._camX) * 0.08;
       this._camY += (targetCamY - this._camY) * 0.08;
 
       const targetLightX = state.hoverActive
         ? state.hoverX
-        : state.width * (0.5 + Math.sin(t * 0.34) * 0.28);
+        : this._tiltActive
+          ? state.width * (0.5 + this._tiltX * 0.34)
+          : state.width * (0.5 + Math.sin(t * 0.34) * 0.28);
       const targetLightY = state.hoverActive
         ? state.hoverY
-        : state.height * (0.30 + Math.sin(t * 0.68) * 0.14);
+        : this._tiltActive
+          ? state.height * (0.36 + this._tiltY * 0.22)
+          : state.height * (0.30 + Math.sin(t * 0.68) * 0.14);
       this._lightX += (targetLightX - this._lightX) * 0.09;
       this._lightY += (targetLightY - this._lightY) * 0.09;
 
@@ -1638,6 +1676,7 @@
       gl.uniform1f(this.bgLoc.uFormType, state.sculptureForm || 0);
       gl.uniform2f(this.bgLoc.uLightPos, this._lightX, this._lightY);
       gl.uniform1f(this.bgLoc.uAtmoEnergy, atmoEnergy);
+      gl.uniform4f(this.bgLoc.uAudioBands, audioBass, audioMid, audioTreble, audioEnergy);
       const sing = state.singularity;
       gl.uniform4f(
         this.bgLoc.uSingularity,
@@ -1653,7 +1692,7 @@
       const dustSeeds = this._dustSeeds;
       const dustData = this._dustData;
       const resBoost = resWave >= 0 && resWave <= 1.2 ? (1 - resWave / 1.2) * 0.16 : 0;
-      const speedMult = 1.0 + atmoEnergy * 1.4;
+      const speedMult = 1.0 + atmoEnergy * 1.4 + audioEnergy * 0.85;
       for (let i = 0; i < this._dustCount; i++) {
         const so = i * 6;
         const u0 = dustSeeds[so];
@@ -1667,7 +1706,7 @@
         let dv = (v0 + t * vy) % 1;
         if (dv < 0) dv += 1;
         const twinkle = 0.52 + 0.48 * Math.sin(t * 1.15 + phase);
-        const alpha = (0.16 + atmoEnergy * 0.22 + resBoost) * twinkle;
+        const alpha = (0.16 + atmoEnergy * 0.22 + resBoost + audioTreble * 0.18 + audioEnergy * 0.10) * twinkle;
         const dOut = i * DUST_FLOATS_PER_INSTANCE;
         dustData[dOut] = du * state.width;
         dustData[dOut + 1] = dv * layout.floorY;
@@ -1697,6 +1736,7 @@
       gl.uniform3f(this.tileLoc.uSpotColor, spotColor[0], spotColor[1], spotColor[2]);
       gl.uniform2f(this.tileLoc.uLightPos, this._lightX, this._lightY);
       gl.uniform1f(this.tileLoc.uTime, t);
+      gl.uniform4f(this.tileLoc.uAudioBands, audioBass, audioMid, audioTreble, audioEnergy);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
 
       // 1D. Addytywne smugi lotu i mikro-iskry
@@ -1748,7 +1788,7 @@
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.bloomTexA);
       gl.uniform1i(this.compositeLoc.uBloomTex, 1);
-      gl.uniform1f(this.compositeLoc.uBloomStrength, theme.material === 'glass' ? 0.52 : 0.44);
+      gl.uniform1f(this.compositeLoc.uBloomStrength, (theme.material === 'glass' ? 0.52 : 0.44) + audioEnergy * 0.08);
       gl.uniform1f(this.compositeLoc.uTime, t);
       const sw = state.shockwave;
       gl.uniform4f(

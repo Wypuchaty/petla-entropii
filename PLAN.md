@@ -1,7 +1,7 @@
 # Plan projektu: petla-entropii
 
 - **Data utworzenia:** 2026-12-26
-- **Status:** Gotowe (Faza 0–5 ukończone i zweryfikowane)
+- **Status:** Gotowe (Faza 0–6 ukończone i zweryfikowane, live HTTPS PWA)
 - **Cel:** Relaksacyjna aplikacja wyświetlająca hipnotyczną pętlę 4 faz (`ORDER → FALL → REST → DEFRAG`) jako **Kryształowy Piasek / Mikro-defragmentator** (1600 mikrokostek na desktopie / 1512 w pionie na telefonie) renderowany w **WebGL2 Instancing** (z automatycznym fallbackiem na Canvas 2D), własną fizyką granularną Zero-GC i 100% syntezą **Web Audio API**.
 
 ## Architektura (3 warstwy, zero zewnętrznych zależności)
@@ -59,6 +59,15 @@ Dodatkowo:
 - [x] `sound-architect` (`src/audio.js`): przekształcono syntezę Web Audio API w generatywną instalację **Eno / Sakamoto** (voicing pada powiązany z 6 formami, alikwoty mis tybetańskich / szklanej harfy przy fali 3D w `ORDER`, głęboki rezonans dla osobliwości, pogłos stereo 4.1 s).
 - [x] `visual-critic` + `sw.js` (`petla-entropii-v5.0`): przeprowadzono pełny audyt wizualny i techniczny na `1280×720` i `390×844` — werdykt **APPROVED** (`webgl2`, `restΔ 0px`, `over 0px`, 0 błędów w konsoli, `sw.js` i `manifest.json` 200 OK, nienaruszone UI).
 
+### Faza 6 — „MOBILE MAGIC, AUDIO-REACTIVE & LIVE HTTPS PWA”
+- [x] Szybkie szlify po audycie Fazy 5: podniesiony górny margines formy `f0` (Monolit) na mobile `390×844` (`src/simulation.js`) oraz zamiana przestarzałego `apple-mobile-web-app-capable` na `mobile-web-app-capable` w `index.html`.
+- [x] Mobilna magia: żyroskop `DeviceOrientation` (z kalibracją kąta trzymania, wygładzaniem i zgodą iOS `requestPermission()`), `Screen Wake Lock API` (zwalniany na pauzie / `visibilitychange` i odnawiany po powrocie) oraz pamięć ustawień `localStorage` (motyw + ostatnia forma rzeźby; audio nadal startuje wyciszone).
+- [x] Opcjonalny tryb **Audio-Reactive** (`EntropyAudioReactive` w `src/audio.js`, 100% lokalnie przez `AnalyserNode`, bez połączenia z wyjściem audio): wygładzone pasma bas / środek / góra modulują oddech rzeźby 3D, żyły złota/kintsugi/zorzy, kaustykę bazaltu, wolumetryczną poświatę i mikro-pyłki; przycisk mikrofonu `#btn-reactive` w `#control-bar` + skrót `R`.
+- [x] Naprawa zapisu `this.sculptureForm` w `_initWorld()` (przygotowanie `nextForm` dla przyszłego `DEFRAG` nie nadpisuje już aktualnie wyświetlanej formy startowej).
+- [x] Podbicie cache w `sw.js` do `petla-entropii-v6.0` z poprawnym cachowaniem subpathów dla GitHub Pages (`/petla-entropii/`).
+- [x] Weryfikacja w przeglądarce (`1280×720` + `390×844`): `0` błędów, `webgl2`, `restΔ 0px`, `over 0px`, `mic=on`, `wl=on`, poprawny margines `f0` na mobile.
+- [x] Publikacja online jako HTTPS PWA na GitHub Pages: `https://wypuchaty.github.io/petla-entropii/`.
+
 ## Decyzje
 
 - **2026-12-26:** Wybrano **Kierunek 3 — Kryształowy Piasek / Mikro-defragmentator**.
@@ -66,3 +75,4 @@ Dodatkowo:
 - **2026-12-26:** Wprowadzono 3 rotujące choreografie `DEFRAG` (tryb 0: falujący strumień od lewego górnego rogu, tryb 1: `Surface-Peel` od powierzchni kopca, tryb 2: fazowy skaner światła z wiązką w shaderze tła) oraz twarde ograniczenie `ctrlY` w krzywych Béziera (`overshoot === 0px`).
 - **2026-12-26 (Faza 4):** Morfowanie między 4 formami rzeźbiarskimi co cykl (`Monolit`, `Zaćmienie`, `Spirala Fibonacciego`, `Diament`), projekcja perspektywiczna osi `Z` z paralaksą, ruchome światło galeryjne, soczewkowa fala uderzeniowa w `COMPOSITE_FS` oraz `sw.js` w trybie *network-first*.
 - **2026-12-26 (Faza 5):** Zespół swarm (`art-director`, `shader-alchemist`, `sculpture-choreographer`, `sound-architect`, `visual-critic`) wdrożył optykę cienkowarstwową, anamorphic glint, DoF bokeh, 6 rzeźb (`% 6`), bezdywergencyjny curl-noise `DEFRAG` (`m4`, `% 5`), grawitacyjną osobliwość (hold) i generatywne audio Eno/Sakamoto (`petla-entropii-v5.0`).
+- **2026-12-26 (Faza 6):** Wdrożono żyroskop `DeviceOrientation`, `Screen Wake Lock API`, pamięć ustawień `localStorage` (motyw + forma, dźwięk zawsze startuje wyciszony), 100% lokalny tryb Audio-Reactive (`R` + `#btn-reactive`), szlify mobile (`f0`) i `mobile-web-app-capable`, `sw.js` `petla-entropii-v6.0` z obsługą subpathu oraz publikację HTTPS PWA na GitHub Pages.

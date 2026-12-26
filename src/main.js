@@ -10,16 +10,56 @@
   const initialWidth = window.innerWidth || 1280;
   const initialHeight = window.innerHeight || 720;
   const AUTO_HIDE_MS = 3000;
+  const SETTINGS_KEY = 'petla-entropii:settings';
+
+  function loadSettings() {
+    try {
+      const raw = window.localStorage.getItem(SETTINGS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveSettings(themeId, sculptureForm) {
+    try {
+      window.localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify({
+          themeId,
+          sculptureForm: ((sculptureForm | 0) % 6 + 6) % 6,
+        })
+      );
+    } catch (_) {}
+  }
+
+  const saved = loadSettings();
+  const initialThemeId =
+    saved.themeId && root.THEMES && root.THEMES[saved.themeId] ? saved.themeId : 'obsidian';
+  const initialSculptureForm = Number.isInteger(saved.sculptureForm)
+    ? ((saved.sculptureForm % 6) + 6) % 6
+    : 0;
 
   const renderer = new root.EntropyRenderer(canvas);
   renderer.resize(initialWidth, initialHeight);
 
-  const audio = root.EntropyAudio ? new root.EntropyAudio({ themeId: 'obsidian' }) : null;
+  const audio = root.EntropyAudio
+    ? new root.EntropyAudio({ themeId: initialThemeId, sculptureForm: initialSculptureForm })
+    : null;
+  const reactive = root.EntropyAudioReactive ? new root.EntropyAudioReactive() : null;
 
   const simulation = new root.EntropySimulation({
     width: initialWidth,
     height: initialHeight,
-    themeId: 'obsidian',
+    themeId: initialThemeId,
+    initialSculptureForm,
+    onPhaseChange: (phase) => {
+      if (phase === root.PHASES.ORDER) {
+        saveSettings(simulation.themeId, simulation.sculptureForm);
+      }
+    },
     onImpact: audio ? (energy) => audio.triggerImpact(energy) : null,
     onSnap: audio ? (u, v, id, progress) => audio.triggerSnap(u, v, id, progress) : null,
     onDefragComplete: audio ? () => audio.triggerCompleteChord() : null,
@@ -45,8 +85,109 @@
   const controlBar = document.getElementById('control-bar');
   const btnPause = document.getElementById('btn-pause');
   const btnAudio = document.getElementById('btn-audio');
+  const btnReactive = document.getElementById('btn-reactive');
   const btnFullscreen = document.getElementById('btn-fullscreen');
   const themeButtons = Array.from(document.querySelectorAll('.theme-btn[data-theme]'));
+
+  // Screen Wake Lock API — utrzymuje wybudzony ekran podczas kontemplacji
+  let wakeLockSentinel = null;
+  const wakeLockSupported = Boolean(navigator.wakeLock && typeof navigator.wakeLock.request === 'function');
+
+  async function requestWakeLock() {
+    if (!wakeLockSupported || wakeLockSentinel || document.hidden || simulation.paused) return;
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      if (document.hidden || simulation.paused) {
+        sentinel.release().catch(() => {});
+        return;
+      }
+      wakeLockSentinel = sentinel;
+      sentinel.addEventListener('release', () => {
+        if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+      });
+    } catch (_) {
+      wakeLockSentinel = null;
+    }
+  }
+
+  function releaseWakeLock() {
+    if (!wakeLockSentinel) return;
+    const s = wakeLockSentinel;
+    wakeLockSentinel = null;
+    s.release().catch(() => {});
+  }
+
+  // Żyroskop (DeviceOrientation) — płynna paralaksa i reflektor galeryjny na telefonie
+  let tiltActive = false;
+  let gyroAttached = false;
+  let gyroPermissionAsked = false;
+  let baseBeta = null;
+
+  function handleDeviceOrientation(event) {
+    if (event.gamma === null && event.beta === null) return;
+    const rawGamma = Number.isFinite(event.gamma) ? event.gamma : 0;
+    const rawBeta = Number.isFinite(event.beta) ? event.beta : 0;
+    if (baseBeta === null) {
+      baseBeta = Math.max(-60, Math.min(80, rawBeta));
+    }
+    const relBeta = rawBeta - baseBeta;
+    const angle =
+      (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === 'number'
+        ? window.screen.orientation.angle
+        : typeof window.orientation === 'number'
+          ? window.orientation
+          : 0) % 360;
+
+    let gx = rawGamma;
+    let gy = relBeta;
+    if (angle === 90) {
+      gx = relBeta;
+      gy = -rawGamma;
+    } else if (angle === 270 || angle === -90) {
+      gx = -relBeta;
+      gy = rawGamma;
+    } else if (angle === 180) {
+      gx = -rawGamma;
+      gy = -relBeta;
+    }
+
+    const nx = Math.max(-1, Math.min(1, gx / 28));
+    const ny = Math.max(-1, Math.min(1, gy / 28));
+    tiltActive = true;
+    if (typeof renderer.setDeviceTilt === 'function') {
+      renderer.setDeviceTilt(nx, ny, true);
+    }
+  }
+
+  function attachGyroListener() {
+    if (gyroAttached || typeof window.DeviceOrientationEvent === 'undefined') return;
+    gyroAttached = true;
+    window.addEventListener('deviceorientation', handleDeviceOrientation, { passive: true });
+  }
+
+  function ensureGyroPermissionFromGesture() {
+    if (
+      gyroAttached ||
+      gyroPermissionAsked ||
+      typeof window.DeviceOrientationEvent === 'undefined' ||
+      typeof window.DeviceOrientationEvent.requestPermission !== 'function'
+    ) {
+      return;
+    }
+    gyroPermissionAsked = true;
+    window.DeviceOrientationEvent.requestPermission()
+      .then((state) => {
+        if (state === 'granted') attachGyroListener();
+      })
+      .catch(() => {});
+  }
+
+  if (
+    typeof window.DeviceOrientationEvent !== 'undefined' &&
+    typeof window.DeviceOrientationEvent.requestPermission !== 'function'
+  ) {
+    attachGyroListener();
+  }
 
   function syncPauseUi() {
     if (!btnPause) return;
@@ -62,6 +203,35 @@
     const on = Boolean(audio && audio.enabled);
     btnAudio.setAttribute('aria-pressed', on ? 'true' : 'false');
     btnAudio.setAttribute('aria-label', on ? 'Dźwięk włączony (M)' : 'Dźwięk wyłączony (M)');
+  }
+
+  function syncReactiveUi() {
+    if (!btnReactive) return;
+    const status = reactive ? reactive.getStateLabel() : 'n/a';
+    const on = Boolean(reactive && reactive.active);
+    const denied = status === 'denied' || status === 'unavailable' || status === 'n/a';
+    btnReactive.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btnReactive.classList.toggle('is-denied', !on && denied && status !== 'n/a');
+    if (status === 'denied') {
+      btnReactive.setAttribute('aria-label', 'Brak zgody na mikrofon (R)');
+      btnReactive.setAttribute('title', 'Brak uprawnień do mikrofonu — zezwól w ustawieniach przeglądarki (R)');
+    } else if (status === 'unavailable' || status === 'n/a') {
+      btnReactive.setAttribute('aria-label', 'Mikrofon niedostępny (R)');
+      btnReactive.setAttribute('title', 'Mikrofon niedostępny na tym urządzeniu (R)');
+    } else {
+      btnReactive.setAttribute(
+        'aria-label',
+        on ? 'Tryb Audio-Reactive włączony (R)' : 'Tryb Audio-Reactive wyłączony (R)'
+      );
+      btnReactive.setAttribute('title', 'Reakcja na muzykę z otoczenia (R)');
+    }
+  }
+
+  async function toggleReactive() {
+    if (!reactive) return;
+    await reactive.toggle();
+    syncReactiveUi();
+    updateDebugHud();
   }
 
   const fullscreenSupported = Boolean(document.fullscreenEnabled && document.documentElement.requestFullscreen);
@@ -106,6 +276,7 @@
   function applyTheme(themeId) {
     simulation.setTheme(themeId);
     if (audio) audio.setTheme(simulation.themeId);
+    saveSettings(simulation.themeId, simulation.sculptureForm);
     syncThemeUi();
     renderer.render(simulation.getState());
   }
@@ -113,6 +284,11 @@
   function applyPaused(nextPaused) {
     simulation.setPaused(nextPaused);
     if (audio) audio.setPaused(simulation.paused);
+    if (simulation.paused) {
+      releaseWakeLock();
+    } else {
+      requestWakeLock();
+    }
     syncPauseUi();
     updateDebugHud();
   }
@@ -178,6 +354,13 @@
     });
   }
 
+  if (btnReactive) {
+    btnReactive.addEventListener('click', () => {
+      toggleReactive();
+      revealBar();
+    });
+  }
+
   if (btnFullscreen) {
     btnFullscreen.addEventListener('click', () => {
       toggleFullscreen();
@@ -195,14 +378,31 @@
   }
 
   window.addEventListener('pointermove', revealBar, { passive: true });
-  window.addEventListener('pointerdown', revealBar, { passive: true });
-  window.addEventListener('touchstart', revealBar, { passive: true });
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      ensureGyroPermissionFromGesture();
+      requestWakeLock();
+      revealBar();
+    },
+    { passive: true }
+  );
+  window.addEventListener(
+    'touchstart',
+    () => {
+      ensureGyroPermissionFromGesture();
+      requestWakeLock();
+      revealBar();
+    },
+    { passive: true }
+  );
 
   function applySculptureForm(formIndex) {
     simulation.setSculptureForm(formIndex);
     if (audio && typeof audio.setSculptureForm === 'function') {
       audio.setSculptureForm(simulation.sculptureForm);
     }
+    saveSettings(simulation.themeId, simulation.sculptureForm);
     renderer.render(simulation.getState());
     updateDebugHud();
   }
@@ -327,7 +527,9 @@
     if (!debugEl) return;
     const s = simulation.getDebugStats();
     const audioState = audio ? audio.getStateLabel() : 'n/a';
-    debugEl.textContent = `${s.phase}${s.paused ? '(P)' : ''} | ${s.fps} FPS | maxFrame ${s.maxFrameMs}ms | restΔ ${s.maxRestDeltaPx}px | over ${s.maxDefragOvershootPx}px | c${s.cycleCount}/m${s.defragMode}/f${s.sculptureForm} | ${s.themeId} | ${s.blockCount} | ${renderer.mode} dpr=${renderer.dpr} | audio=${audioState}`;
+    const micState = reactive ? reactive.getStateLabel() : 'n/a';
+    const wlState = wakeLockSentinel ? 'on' : 'off';
+    debugEl.textContent = `${s.phase}${s.paused ? '(P)' : ''} | ${s.fps} FPS | maxFrame ${s.maxFrameMs}ms | restΔ ${s.maxRestDeltaPx}px | over ${s.maxDefragOvershootPx}px | c${s.cycleCount}/m${s.defragMode}/f${s.sculptureForm} | ${s.themeId} | ${s.blockCount} | ${renderer.mode} dpr=${renderer.dpr} | audio=${audioState} | mic=${micState} | wl=${wlState}`;
   }
 
   function handleResize() {
@@ -357,6 +559,10 @@
 
     if (!document.hidden) {
       const dtSeconds = Math.min(frameMs / 1000, 0.05);
+      if (reactive) {
+        const b = reactive.sample(dtSeconds);
+        simulation.setAudioReactive(b.bass, b.mid, b.treble, b.energy);
+      }
       simulation.update(dtSeconds, frameMs);
       if (audio && timestamp - lastBreathMs > 100) {
         lastBreathMs = timestamp;
@@ -373,6 +579,11 @@
   document.addEventListener('visibilitychange', () => {
     lastTimestamp = null;
     if (audio) audio.setPageHidden(document.hidden);
+    if (document.hidden) {
+      releaseWakeLock();
+    } else if (!simulation.paused) {
+      requestWakeLock();
+    }
   });
 
   // Skróty klawiaturowe: Spacja (pauza), M (dźwięk), 1/2/3 (motywy)
@@ -388,6 +599,9 @@
       revealBar();
     } else if (event.key === 'm' || event.key === 'M') {
       toggleAudio();
+      revealBar();
+    } else if (event.key === 'r' || event.key === 'R') {
+      toggleReactive();
       revealBar();
     } else if (event.key === 'f' || event.key === 'F') {
       toggleFullscreen();
@@ -406,11 +620,21 @@
   window.__entropyDebug = () => ({
     ...simulation.getDebugStats(),
     audio: audio ? audio.getStateLabel() : 'n/a',
+    mic: reactive ? reactive.getStateLabel() : 'n/a',
+    wakeLock: Boolean(wakeLockSentinel),
+    tiltActive,
     barHidden: controlBar ? controlBar.classList.contains('is-hidden') : null,
   });
   window.__entropySetTheme = (themeId) => applyTheme(themeId);
   window.__entropySetPaused = (paused) => applyPaused(paused);
   window.__entropyToggleAudio = () => toggleAudio();
+  window.__entropyToggleReactive = () => toggleReactive();
+  window.__entropySetTilt = (nx, ny, active) => {
+    tiltActive = Boolean(active);
+    if (typeof renderer.setDeviceTilt === 'function') {
+      renderer.setDeviceTilt(nx, ny, active);
+    }
+  };
   window.__entropyToggleFullscreen = () => toggleFullscreen();
   window.__entropySetDefragMode = (mode) => simulation.setDefragMode(mode);
   window.__entropySetForm = (form) => applySculptureForm(form);
@@ -426,8 +650,10 @@
 
   syncPauseUi();
   syncAudioUi();
+  syncReactiveUi();
   syncFullscreenUi();
   syncThemeUi();
+  requestWakeLock();
   scheduleHide();
   renderer.render(simulation.getState());
   updateDebugHud();

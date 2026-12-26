@@ -97,8 +97,16 @@
       this.restExtraDuration = 0;
       this.forcedDefragMode = null;
       this.sculptureForm = 0; // 0=Monolit, 1=Zaćmienie, 2=Spirala Fibonacciego, 3=Diament, 4=Wstęga Möbiusa/Torus, 5=Świątynny Łuk/Mandala
+      this._initialSculptureForm = Number.isInteger(options.initialSculptureForm)
+        ? ((options.initialSculptureForm % 6) + 6) % 6
+        : 0;
       this.forcedForm = null;
       this.formVersion = 0;
+      this.audioBass = 0;
+      this.audioMid = 0;
+      this.audioTreble = 0;
+      this.audioEnergy = 0;
+      this._audioOut = { bass: 0, mid: 0, treble: 0, energy: 0 };
       this.shockwave = { active: false, u: 0.5, v: 0.45, radius: 0, strength: 0 };
       this._fractureOrigin = null;
       this._pileTopY = new Float32Array(32);
@@ -181,7 +189,7 @@
       const gridHeight = rows * blockSize + (rows - 1) * gap;
       const gridLeft = Math.round((width - gridWidth) * 0.5);
       const gridTop = Math.round(
-        clamp(height * (isPortrait ? 0.08 : 0.11), 24, Math.max(30, height * 0.18 - gridHeight * 0.08))
+        clamp(height * (isPortrait ? 0.135 : 0.11), 24, Math.max(40, height * (isPortrait ? 0.22 : 0.18) - gridHeight * 0.08))
       );
       const floorY = Math.round(height - clamp(height * 0.075, 34, 64));
 
@@ -281,16 +289,17 @@
       this.cellHead = new Int32Array(this.hashCols * this.hashRows);
       this.cellNext = new Int32Array(count);
 
-      this.forcedForm = this.forcedForm;
-      this.sculptureForm = this.forcedForm !== null ? this.forcedForm : 0;
-      this._assignSculptureTargets(this.sculptureForm, true);
+      const startForm = this.forcedForm !== null ? this.forcedForm : this._initialSculptureForm;
+      this.sculptureForm = startForm;
+      this._assignSculptureTargets(startForm, true);
 
       this.phase = PHASES.ORDER;
       this.phaseTime = 0;
       this.settleTimer = 0;
       this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 5;
-      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 6;
+      const nextForm = this.forcedForm !== null ? this.forcedForm : (startForm + 1) % 6;
       this._assignSculptureTargets(nextForm, false);
+      this.sculptureForm = startForm;
       this.scannerPos = -1;
       this.scannerAlpha = 0;
       this.defragCompleteFired = false;
@@ -1379,6 +1388,10 @@
           let targetTiltX = Math.sin(b.u * 4.2 + b.v * 2.1 - t * 1.35) * 0.14;
           let targetTiltY = Math.cos(b.u * 2.4 - b.v * 3.8 + t * 1.05) * 0.12;
           let targetZ = b.targetZ + Math.sin(b.u * 4.5 + b.v * 2.5 - t * 1.2) * 14;
+          if (this.audioEnergy > 0.001) {
+            targetZ += Math.sin(b.u * 3.2 + b.v * 2.1 - t * 1.1) * (this.audioBass * 18);
+            targetTiltX += Math.sin(b.v * 3.0 + t * 0.9) * (this.audioMid * 0.12);
+          }
           if (this.hoverActive) {
             const dx = b.x - this.hoverX;
             const dy = b.y - this.hoverY;
@@ -1921,6 +1934,21 @@
       return f;
     }
 
+    setAudioReactive(bass, mid, treble, energy) {
+      const b = clamp(Number.isFinite(bass) ? bass : 0, 0, 1);
+      const m = clamp(Number.isFinite(mid) ? mid : 0, 0, 1);
+      const tr = clamp(Number.isFinite(treble) ? treble : 0, 0, 1);
+      const e = clamp(Number.isFinite(energy) ? energy : 0, 0, 1);
+      this.audioBass = b;
+      this.audioMid = m;
+      this.audioTreble = tr;
+      this.audioEnergy = e;
+      this._audioOut.bass = b;
+      this._audioOut.mid = m;
+      this._audioOut.treble = tr;
+      this._audioOut.energy = e;
+    }
+
     getState() {
       const sOut = this._singularityStateOut;
       sOut.active = this.singularity.active || this.singularity.strength > 0.01;
@@ -1938,6 +1966,7 @@
         resonanceWave: this.resonanceWave,
         resonanceOrigin: this.resonanceOrigin,
         atmosphereEnergy: this.atmosphereEnergy,
+        audioReactive: this._audioOut,
         defragMode: this.defragMode,
         sculptureForm: this.sculptureForm,
         formVersion: this.formVersion,
