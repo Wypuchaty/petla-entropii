@@ -1,7 +1,7 @@
 # Plan projektu: petla-entropii
 
 - **Data utworzenia:** 2026-12-26
-- **Status:** Gotowe (Faza 0 + Faza 1 + Faza 2 ukończone i zweryfikowane)
+- **Status:** Gotowe (Faza 0 + Faza 1 + Faza 2 + Faza 3 ukończone i zweryfikowane)
 - **Cel:** Relaksacyjna aplikacja wyświetlająca hipnotyczną pętlę 4 faz (`ORDER → FALL → REST → DEFRAG`) jako **Kryształowy Piasek / Mikro-defragmentator** (1600 mikrokostek na desktopie / 1512 w pionie na telefonie) renderowany w **WebGL2 Instancing** (z automatycznym fallbackiem na Canvas 2D), własną fizyką granularną Zero-GC i 100% syntezą **Web Audio API**.
 
 ## Architektura (3 warstwy, zero zewnętrznych zależności)
@@ -38,9 +38,16 @@ Dodatkowo:
 - [x] Dodać PWA (`manifest.json`, `sw.js`, `icons/icon.svg`, `icon-192.png`, `icon-512.png`) oraz przycisk **Pełny ekran (`F`)**.
 - [x] Zweryfikować wizualnie i funkcjonalnie w przeglądarce (`1280×720` + `390×844`): 0 błędów, `60 FPS`, `webgl2`, `restΔ 0px`, `over 0px`, `manifest.json` i `sw.js` 200 OK.
 
+### Faza 3 — „MONOLIT & ALCHEMIA ŚWIATŁA” (Galeria Sztuki, 3D Fasetki, FBO Bloom, ACES)
+- [x] Zastąpić tęczowe gradienty 4-narożnikowe dojrzałymi paletami rzeźbiarskimi z generatora wzorów (`goldVeins` — **Obsydian i Płynne Złoto**, `zenWaves` — **Alabaster, Terakota i Kintsugi**, `polarSilk` — **Szafir i Srebrna Zorza**).
+- [x] Wdrożyć fasetowane kryształy 3D (`TILE_VS`/`TILE_FS`: 4-ścienny szlif, skrócenie perspektywiczne przy `tiltX`/`tiltY`, dwuświatłowy Blinn-Phong + Fresnel rim, metaliczny połysk żył `accentMask`).
+- [x] Zbudować prawdziwy post-processing WebGL2 (`sceneFbo` + quarter-res ping-pong Kawase Bloom + ACES Filmic Tone Mapping + film grain + winieta) w `60 FPS`.
+- [x] Dodać addytywne smugi lotu, Zero-GC ring buffer mikro-iskier (`MAX_SPARKS = 180`), wolumetryczne światło galeryjne, kaustykę w bazaltowej podłodze i kinetyczną falę 3D pod kursorem w `ORDER`.
+- [x] Zweryfikować i iterować na zrzutach ekranu (`1280×720` + `390×844`): naprawiono odwrócony `smoothstep()` w JS i wyważono Kawase Bloom — `60 FPS`, `webgl2 dpr=1.5`, `restΔ 0px`, `over 0px`, `0` błędów.
+
 ## Decyzje
 
 - **2026-12-26:** Wybrano **Kierunek 3 — Kryształowy Piasek / Mikro-defragmentator**.
 - **2026-12-26:** WebGL2 Instancing (1 draw call dla 1512–1600 kostek) + Zero-GC `Int32Array` spatial hash + adaptacyjny bezpiecznik DPR.
 - **2026-12-26:** Wprowadzono 3 rotujące choreografie `DEFRAG` (tryb 0: falujący strumień od lewego górnego rogu, tryb 1: `Surface-Peel` od powierzchni kopca, tryb 2: fazowy skaner światła z wiązką w shaderze tła) oraz twarde ograniczenie `ctrlY` w krzywych Béziera (`overshoot === 0px`).
-- **2026-12-26 (Faza 2):** Jednoprzebiegowy soft bloom + cienie kontaktowe bezpośrednio w `TILE_FS` (bez ciężkiego multi-pass FBO), 32-pasmowe odbicie na podłodze z `edgeFade`, 4. tryb `DEFRAG` (Złota Spirala) oraz 100% synteza ambient pada i szelestu piasku w `Web Audio API`.
+- **2026-12-26 (Faza 3):** Odejście od tęczowych gradientów na rzecz proceduralnych wzorów galeryjnych (`goldVeins`, `zenWaves`, `polarSilk`), prawdziwego FBO Kawase Bloom (quarter-res) i ACES Filmic Tone Mapping przy zachowaniu 60 FPS na desktopie i telefonie.

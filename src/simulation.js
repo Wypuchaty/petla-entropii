@@ -3,6 +3,7 @@
 
   const FIXED_DT = 1 / 60;
   const MAX_DT = 0.05;
+  const MAX_SPARKS = 180;
 
   const PHASES = {
     ORDER: 'ORDER',
@@ -94,6 +95,24 @@
       this.forcedDefragMode = null;
       this._fractureOrigin = null;
       this._pileTopY = new Float32Array(32);
+
+      // Kinetyczna fala pod kursorem w fazie ORDER
+      this.hoverX = 0;
+      this.hoverY = 0;
+      this.hoverActive = false;
+
+      // Zero-GC pula mikro-iskier (ring buffer)
+      this.maxSparks = MAX_SPARKS;
+      this._sparkCursor = 0;
+      this.sparkX = new Float32Array(MAX_SPARKS);
+      this.sparkY = new Float32Array(MAX_SPARKS);
+      this.sparkVx = new Float32Array(MAX_SPARKS);
+      this.sparkVy = new Float32Array(MAX_SPARKS);
+      this.sparkLife = new Float32Array(MAX_SPARKS);
+      this.sparkMaxLife = new Float32Array(MAX_SPARKS);
+      this.sparkSize = new Float32Array(MAX_SPARKS);
+      this.sparkKind = new Float32Array(MAX_SPARKS);
+      this._snapSparkCounter = 0;
 
       this.accumulator = 0;
       this.lastFrameMs = 16.67;
@@ -190,10 +209,14 @@
             targetY,
             x: targetX,
             y: targetY,
+            prevX: targetX,
+            prevY: targetY,
             vx: 0,
             vy: 0,
             angle: 0,
             angVel: 0,
+            tiltX: 0,
+            tiltY: 0,
             restX: targetX,
             restY: targetY,
             restAngle: 0,
@@ -240,6 +263,38 @@
       this.restExtraDuration = 0;
       this._fractureOrigin = null;
       this.maxDefragOvershootPx = 0;
+      this.sparkLife.fill(0);
+    }
+
+    _emitSpark(x, y, vx, vy, life, size, kind) {
+      const i = this._sparkCursor;
+      this._sparkCursor = (i + 1) % this.maxSparks;
+      this.sparkX[i] = x;
+      this.sparkY[i] = y;
+      this.sparkVx[i] = vx;
+      this.sparkVy[i] = vy;
+      this.sparkLife[i] = life;
+      this.sparkMaxLife[i] = life;
+      this.sparkSize[i] = size;
+      this.sparkKind[i] = kind || 0;
+    }
+
+    _stepSparks(dt) {
+      const n = this.maxSparks;
+      for (let i = 0; i < n; i++) {
+        const life = this.sparkLife[i];
+        if (life <= 0) continue;
+        const nextLife = life - dt;
+        if (nextLife <= 0) {
+          this.sparkLife[i] = 0;
+          continue;
+        }
+        this.sparkLife[i] = nextLife;
+        this.sparkVx[i] *= 0.965;
+        this.sparkVy[i] = this.sparkVy[i] * 0.965 - 24 * dt; // lekkie unoszenie jak złoty pył
+        this.sparkX[i] += this.sparkVx[i] * dt;
+        this.sparkY[i] += this.sparkVy[i] * dt;
+      }
     }
 
     _notifyPhaseChange() {
@@ -269,6 +324,20 @@
           v: clamp((options.originY - this.layout.gridTop) / Math.max(1, this.layout.gridHeight), 0, 1),
           radial: true,
         };
+        // Elegancki wybuch złotych mikro-iskier w epicentrum pęknięcia
+        for (let s = 0; s < 32; s++) {
+          const ang = (s / 32) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+          const spd = 65 + Math.random() * 195;
+          this._emitSpark(
+            options.originX,
+            options.originY,
+            Math.cos(ang) * spd,
+            Math.sin(ang) * spd - 20,
+            0.65 + Math.random() * 0.75,
+            2.2 + Math.random() * 2.8,
+            s % 3 === 0 ? 1 : 0
+          );
+        }
       } else {
         this._fractureOrigin = null;
       }
@@ -511,6 +580,17 @@
 
                         if (-relNormal > 95) {
                           impactEnergy += -relNormal;
+                          if (-relNormal > 240 && Math.random() < 0.08) {
+                            this._emitSpark(
+                              (a.x + b.x) * 0.5,
+                              (a.y + b.y) * 0.5,
+                              (Math.random() - 0.5) * 90,
+                              -35 - Math.random() * 65,
+                              0.4 + Math.random() * 0.45,
+                              1.8 + Math.random() * 2.0,
+                              Math.random() < 0.35 ? 1 : 0
+                            );
+                          }
                         }
                       }
                     }
@@ -585,9 +665,13 @@
         b.vx = 0;
         b.vy = 0;
         b.angVel = 0;
+        b.tiltX = 0;
+        b.tiltY = 0;
         b.shudder = 0;
         b.restX = b.x;
         b.restY = b.y;
+        b.prevX = b.x;
+        b.prevY = b.y;
         b.restAngle = b.angle;
       }
 
@@ -807,10 +891,14 @@
 
       for (let i = 0; i < this.blocks.length; i++) {
         const b = this.blocks[i];
+        b.prevX = b.x;
+        b.prevY = b.y;
         if (b.snapPulse > 0) {
           b.snapPulse = Math.max(0, b.snapPulse - dt * 4.4);
         }
       }
+
+      this._stepSparks(dt);
 
       if (this.resonanceWave >= 0) {
         this.resonanceWave += dt * 1.15;
@@ -824,6 +912,30 @@
         if (this.completeSweep >= 0) {
           this.completeSweep += dt * 1.45;
           if (this.completeSweep > 1.35) this.completeSweep = -1;
+        }
+        // Kinetyczna fala oddechu + subtelny przechył 3D fasetek pod kursorem
+        const hoverR = 148;
+        const hoverRSq = hoverR * hoverR;
+        const t = this.elapsedTime;
+        for (let i = 0; i < this.blocks.length; i++) {
+          const b = this.blocks[i];
+          let targetTiltX = Math.sin(b.u * 4.2 + b.v * 2.1 - t * 1.35) * 0.14;
+          let targetTiltY = Math.cos(b.u * 2.4 - b.v * 3.8 + t * 1.05) * 0.12;
+          if (this.hoverActive) {
+            const dx = b.x - this.hoverX;
+            const dy = b.y - this.hoverY;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < hoverRSq) {
+              const d = Math.sqrt(dSq);
+              const f = 1 - d / hoverR;
+              const ff = f * f;
+              targetTiltX += (dx / hoverR) * ff * 0.95;
+              targetTiltY += (dy / hoverR) * ff * 0.95;
+              b.snapPulse = Math.max(b.snapPulse, ff * 0.24);
+            }
+          }
+          b.tiltX += (targetTiltX - b.tiltX) * Math.min(1, dt * 8.5);
+          b.tiltY += (targetTiltY - b.tiltY) * Math.min(1, dt * 8.5);
         }
         if (this.phaseTime >= this.config.orderDuration) {
           this._beginFall();
@@ -851,6 +963,14 @@
         }
 
         this._stepGranularPhysics(dt);
+
+        for (let i = 0; i < this.blocks.length; i++) {
+          const b = this.blocks[i];
+          if (b.released) {
+            b.tiltX += b.angVel * dt * 0.85;
+            b.tiltY = Math.sin(b.angle * 1.3 + b.seed * 6.0) * clamp(Math.abs(b.angVel) / 6.0, 0, 0.75);
+          }
+        }
 
         if (allReleased) {
           let slowCount = 0;
@@ -899,6 +1019,14 @@
           }
         } else {
           this._stepGranularPhysics(dt);
+
+        for (let i = 0; i < this.blocks.length; i++) {
+          const b = this.blocks[i];
+          if (b.released) {
+            b.tiltX += b.angVel * dt * 0.85;
+            b.tiltY = Math.sin(b.angle * 1.3 + b.seed * 6.0) * clamp(Math.abs(b.angVel) / 6.0, 0, 0.75);
+          }
+        }
           for (let i = 0; i < this.blocks.length; i++) {
             const b = this.blocks[i];
             b.vx *= 0.94;
@@ -967,6 +1095,8 @@
             b.y = mt * mt * d.startY + 2 * mt * t * d.ctrlY + t * t * d.endY;
             const angleT = Math.min(1, t * 1.15);
             b.angle = d.startAngle + d.angleDelta * (0.22 + 0.78 * angleT);
+            b.tiltX = Math.sin(rawT * Math.PI) * (0.85 + b.seed * 0.65);
+            b.tiltY = Math.sin(rawT * Math.PI * 2.0 + b.seed * 6.28) * 0.35 * (1 - rawT);
 
             const overshoot = Math.min(d.startY, d.endY) - b.y;
             if (overshoot > this.maxDefragOvershootPx) {
@@ -978,10 +1108,24 @@
             b.x = d.endX;
             b.y = d.endY;
             b.angle = 0;
+            b.tiltX = 0;
+            b.tiltY = 0;
             if (!d.snapped) {
               d.snapped = true;
               b.snapPulse = 0.85;
               b.kintsugi = 0.85;
+              this._snapSparkCounter++;
+              if (this._snapSparkCounter % 6 === 0) {
+                this._emitSpark(
+                  b.x,
+                  b.y,
+                  (Math.random() - 0.5) * 28,
+                  -22 - Math.random() * 42,
+                  0.45 + Math.random() * 0.45,
+                  1.8 + Math.random() * 2.0,
+                  this._snapSparkCounter % 12 === 0 ? 1 : 0
+                );
+              }
               if (this.onSnap) {
                 this.onSnap(b.u, b.v, b.id, snappedCount / Math.max(1, count));
               }
@@ -1126,9 +1270,28 @@
           const panX = clamp((x / Math.max(1, this.width)) * 2 - 1, -0.7, 0.7);
           this.onSandBrush(intensity, panX);
         }
+        if (Math.random() < 0.65) {
+          this._emitSpark(
+            x + (Math.random() - 0.5) * 32,
+            y + (Math.random() - 0.5) * 18,
+            (dx || 0) * 1.8 + (Math.random() - 0.5) * 35,
+            -28 - Math.random() * 55,
+            0.42 + Math.random() * 0.42,
+            1.7 + Math.random() * 2.1,
+            Math.random() < 0.4 ? 1 : 0
+          );
+        }
       }
 
       return touched;
+    }
+
+    setHoverPointer(x, y, active) {
+      this.hoverActive = Boolean(active);
+      if (this.hoverActive) {
+        this.hoverX = x;
+        this.hoverY = y;
+      }
     }
 
     setDefragMode(mode) {
@@ -1160,6 +1323,18 @@
         themeId: this.themeId,
         width: this.width,
         height: this.height,
+        hoverX: this.hoverX,
+        hoverY: this.hoverY,
+        hoverActive: this.hoverActive,
+        sparks: {
+          count: this.maxSparks,
+          x: this.sparkX,
+          y: this.sparkY,
+          life: this.sparkLife,
+          maxLife: this.sparkMaxLife,
+          size: this.sparkSize,
+          kind: this.sparkKind,
+        },
       };
     }
 

@@ -208,11 +208,15 @@
   });
 
   canvas.addEventListener('pointermove', (event) => {
-    if (activePointerId !== null && event.pointerId !== activePointerId) return;
-    if (event.buttons === 0 && event.pointerType === 'mouse' && activePointerId === null) return;
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
+
+    // Kinetyczna fala 3D fasetek pod kursorem w fazie ORDER
+    simulation.setHoverPointer(x, y, true);
+
+    if (activePointerId !== null && event.pointerId !== activePointerId) return;
+    if (event.buttons === 0 && event.pointerType === 'mouse' && activePointerId === null) return;
     const dx = x - lastPointerX;
     const dy = y - lastPointerY;
     lastPointerX = x;
@@ -226,6 +230,9 @@
   function clearPointer(event) {
     if (activePointerId === event.pointerId) {
       activePointerId = null;
+    }
+    if (event.type === 'pointerleave') {
+      simulation.setHoverPointer(0, 0, false);
     }
   }
   canvas.addEventListener('pointerup', clearPointer);

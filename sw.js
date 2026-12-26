@@ -1,4 +1,4 @@
-const CACHE_NAME = 'petla-entropii-v2.1';
+const CACHE_NAME = 'petla-entropii-v3.1';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
