@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#090B10" />
+    <title>Pętla Entropii</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./src/themes.js" defer></script>
+    <script src="./src/audio.js" defer></script>
+    <script src="./src/simulation.js" defer></script>
+    <script src="./src/renderer.js" defer></script>
+    <script src="./src/main.js" defer></script>
+  </head>
+  <body>
+    <canvas id="stage" aria-label="Animacja relaksacyjna Pętla Entropii"></canvas>
+
+    <nav id="control-bar" class="control-bar" aria-label="Sterowanie animacją">
+      <button
+        type="button"
+        id="btn-pause"
+        class="ctrl-btn"
+        data-action="pause"
+        aria-pressed="false"
+        aria-label="Pauza (Spacja)"
+        title="Pauza / Wznów (Spacja)"
+      >
+        <svg class="icon icon-pause" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="6" y="5" width="4" height="14" rx="1.2" />
+          <rect x="14" y="5" width="4" height="14" rx="1.2" />
+        </svg>
+        <svg class="icon icon-play" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M7.5 5.4c0-.9 1-1.4 1.8-.9l9.7 6.1c.7.4.7 1.4 0 1.8l-9.7 6.1c-.8.5-1.8 0-1.8-.9V5.4z" />
+        </svg>
+        <span class="ctrl-label">Pauza</span>
+      </button>
+
+      <button
+        type="button"
+        id="btn-audio"
+        class="ctrl-btn"
+        data-action="audio"
+        aria-pressed="false"
+        aria-label="Dźwięk wyłączony (M)"
+        title="Dźwięk Wł. / Wył. (M)"
+      >
+        <svg class="icon icon-sound-off" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11 5.5 6.8 9H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h2.8L11 18.5a.8.8 0 0 0 1.3-.6V6.1a.8.8 0 0 0-1.3-.6z" />
+          <path d="m16.2 9.2 4.6 5.6m0-5.6-4.6 5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+        <svg class="icon icon-sound-on" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11 5.5 6.8 9H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h2.8L11 18.5a.8.8 0 0 0 1.3-.6V6.1a.8.8 0 0 0-1.3-.6z" />
+          <path d="M15.8 9.2a4.3 4.3 0 0 1 0 5.6M18.6 6.8a7.8 7.8 0 0 1 0 10.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+        <span class="ctrl-label">Dźwięk</span>
+      </button>
+
+      <span class="ctrl-sep" aria-hidden="true"></span>
+
+      <div class="theme-group" role="group" aria-label="Motywy wizualne">
+        <button
+          type="button"
+          class="theme-btn is-active"
+          data-theme="obsidian"
+          aria-pressed="true"
+          aria-label="Motyw Obsydian (1)"
+          title="Obsydian i Ciepły Metal (1)"
+        >
+          <span class="swatch" style="background: linear-gradient(135deg, #F2B84B 0%, #E06D44 50%, #2FA39A 100%)"></span>
+          <span class="theme-label">Obsydian</span>
+        </button>
+
+        <button
+          type="button"
+          class="theme-btn"
+          data-theme="ceramic"
+          aria-pressed="false"
+          aria-label="Motyw Ceramika (2)"
+          title="Japońska Ceramika i Lakier (2)"
+        >
+          <span class="swatch" style="background: linear-gradient(135deg, #D96236 0%, #E8BC5E 50%, #2E8F6E 100%)"></span>
+          <span class="theme-label">Ceramika</span>
+        </button>
+
+        <button
+          type="button"
+          class="theme-btn"
+          data-theme="aurora"
+          aria-pressed="false"
+          aria-label="Motyw Zorza (3)"
+          title="Mleczne Szkło i Zorza (3)"
+        >
+          <span class="swatch" style="background: linear-gradient(135deg, #4CC9F0 0%, #8A3FFC 55%, #F72585 100%)"></span>
+          <span class="theme-label">Zorza</span>
+        </button>
+      </div>
+    </nav>
+  </body>
+</html>

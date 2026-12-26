@@ -1,14 +1,37 @@
 # Plan projektu: petla-entropii
 
 - **Data utworzenia:** 2026-12-26
-- **Cel:** Relaksacyjna, widowiskowa aplikacja z hipnotyczna petla rozpadu i defragmentacji blokow (Canvas 2D + Matter.js + Web Audio)
+- **Status:** Gotowe (Faza 0 + Faza 1 ukończone i zweryfikowane)
+- **Cel:** Relaksacyjna aplikacja wyświetlająca hipnotyczną pętlę 4 faz (`ORDER → FALL → REST → DEFRAG`) jako **Kryształowy Piasek / Mikro-defragmentator** (1600 mikrokostek na desktopie / 1512 w pionie na telefonie) renderowany w **WebGL2 Instancing** (z automatycznym fallbackiem na Canvas 2D), własną fizyką granularną Zero-GC i 100% syntezą **Web Audio API**.
 
-## Kroki (MVP)
+## Architektura (3 warstwy, zero zewnętrznych zależności)
 
-- [ ] Doprecyzowac zakres MVP
-- [ ] Zbudowac pierwsza dzialajaca wersje
-- [ ] Zweryfikowac dzialanie i zapisac zmiany w Git
+1. `src/simulation.js` — stan, maszyna faz, responsywna orientacja siatki (`50×32` desktop / `28×54` telefon), fizyka granularna O(N) Zero-GC (`Int32Array` spatial hash), 3 wzorce pękania `FALL` i 3 rotujące choreografie `DEFRAG` (falujący strumień od lewego górnego rogu, `Surface-Peel` od wierzchu kopca, fazowy skaner światła) z matematyczną blokadą przelotu ponad górną krawędzią mozaiki (`maxDefragOvershootPx === 0`).
+2. `src/renderer.js` — silnik **WebGL2 Instancing** (`drawArraysInstanced` — wszystkie mikrokostki w 1 wywołaniu GPU z SDF antyaliasingiem, fazami 2.5D, materiałami `metal`/`ceramic`/`glass`, 16-pasmową łuną na podłodze i miękką wiązką skanera światła) + adaptacyjny bezpiecznik DPR + fallback Canvas 2D.
+3. `src/audio.js` — 100% synteza Web Audio API (miękki szum/stukot lawiny ziaren + krystaliczne dźwięki pentatoniczne z syntetycznym pogłosem 2 s i kompresorem przeciw clippingowi, leniwe tworzenie `AudioContext`, fade-in/out).
+
+Dodatkowo:
+- `src/themes.js` — 3 motywy (`obsidian`, `ceramic`, `aurora`) wraz z kolorami skanera i skalami pentatonicznymi dla audio.
+- `src/main.js`, `index.html`, `styles.css` — pętla `requestAnimationFrame` (`dt <= 0.05 s`, `visibilitychange`, `ResizeObserver`), minimalny kinowy pasek sterowania auto-ukrywany po ~3 s bezruchu, skróty `Spacja`/`M`/`1`/`2`/`3` oraz opcjonalny HUD diagnostyczny `?debug=1`.
+- `start.bat` — 1-klikowe uruchomienie na Windows z podglądem adresu LAN dla telefonu.
+
+## Kroki
+
+### Faza 0 — Fundament WebGL2 + Fizyka Zero-GC
+- [x] Założyć projekt w `C:\projekty\aktywne\petla-entropii`.
+- [x] Zbudować silnik na 1600 mikrokostek (`50×32` desktop) / 1512 (`28×54` telefon), fizykę granularną Zero-GC (`Int32Array`) i WebGL2 Instancing z szeroką niecką kopca.
+- [x] Zweryfikować w przeglądarce (`?debug=1`) na desktopie (`1280×720`) i w pionie (`390×844`): 0 błędów, `webgl2`, `60 FPS`, `restΔ 0px`, `over 0px`.
+
+### Faza 1 — Finalny produkt (Choreografia, Audio, UI)
+- [x] Dopieścić 3 wzorce `FALL` i 3 rotujące choreografie `DEFRAG` (strumień falowy, `Surface-Peel`, fazowy skaner światła) z blokadą `overshoot === 0`.
+- [x] Dodać `src/audio.js` (syntetyczny szum piasku, pentatonika z pogłosem, akord domknięcia, Autoplay Policy).
+- [x] Dodać minimalny, auto-ukrywany po 3 s pasek sterowania (**Pauza/Wznów**, **Dźwięk Wł./Wył.**, **3 motywy**).
+- [x] Przeprowadzić 2 rundy audytu wizualnego i funkcjonalnego w przeglądarce (desktop `1280×720` przez >3 cykle oraz telefon `390×844`).
+- [x] Dodać `start.bat`, zaktualizować `README.md` i zrobić czysty commit w Git.
 
 ## Decyzje
 
-- _Brak zapisanych decyzji._
+- **2026-12-26:** Wybrano **Kierunek 3 — Kryształowy Piasek / Mikro-defragmentator**.
+- **2026-12-26:** WebGL2 Instancing (1 draw call dla 1512–1600 kostek) + Zero-GC `Int32Array` spatial hash + adaptacyjny bezpiecznik DPR.
+- **2026-12-26:** Wprowadzono 3 rotujące choreografie `DEFRAG` (tryb 0: falujący strumień od lewego górnego rogu, tryb 1: `Surface-Peel` od powierzchni kopca, tryb 2: fazowy skaner światła z wiązką w shaderze tła) oraz twarde ograniczenie `ctrlY` w krzywych Béziera (`overshoot === 0px`).
+- **2026-12-26:** Synteza audio w 100% po stronie `Web Audio API` (start wyciszony, `DynamicsCompressorNode`, stereofoniczny `ConvolverNode` 2 s, dedykowana skala pentatoniczna dla każdego motywu).
