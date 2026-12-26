@@ -267,7 +267,7 @@
     if (!debugEl) return;
     const s = simulation.getDebugStats();
     const audioState = audio ? audio.getStateLabel() : 'n/a';
-    debugEl.textContent = `${s.phase}${s.paused ? '(P)' : ''} | ${s.fps} FPS | maxFrame ${s.maxFrameMs}ms | restΔ ${s.maxRestDeltaPx}px | over ${s.maxDefragOvershootPx}px | c${s.cycleCount}/m${s.defragMode} | ${s.themeId} | ${s.blockCount} | ${renderer.mode} dpr=${renderer.dpr} | audio=${audioState}`;
+    debugEl.textContent = `${s.phase}${s.paused ? '(P)' : ''} | ${s.fps} FPS | maxFrame ${s.maxFrameMs}ms | restΔ ${s.maxRestDeltaPx}px | over ${s.maxDefragOvershootPx}px | c${s.cycleCount}/m${s.defragMode}/f${s.sculptureForm} | ${s.themeId} | ${s.blockCount} | ${renderer.mode} dpr=${renderer.dpr} | audio=${audioState}`;
   }
 
   function handleResize() {
@@ -332,6 +332,12 @@
     } else if (event.key === 'f' || event.key === 'F') {
       toggleFullscreen();
       revealBar();
+    } else if (event.key === 'g' || event.key === 'G') {
+      const nextForm = (simulation.sculptureForm + 1) % 4;
+      simulation.setSculptureForm(nextForm);
+      renderer.render(simulation.getState());
+      updateDebugHud();
+      revealBar();
     } else if (event.code === 'Space' || event.key === ' ') {
       event.preventDefault();
       applyPaused(!simulation.paused);
@@ -349,6 +355,11 @@
   window.__entropyToggleAudio = () => toggleAudio();
   window.__entropyToggleFullscreen = () => toggleFullscreen();
   window.__entropySetDefragMode = (mode) => simulation.setDefragMode(mode);
+  window.__entropySetForm = (form) => {
+    simulation.setSculptureForm(form);
+    renderer.render(simulation.getState());
+    updateDebugHud();
+  };
   window.__entropyTriggerFracture = (x, y) => simulation.triggerFractureAt(x, y);
   window.__entropyBrush = (x, y, dx, dy) => simulation.applyPointerBrush(x, y, dx, dy);
 

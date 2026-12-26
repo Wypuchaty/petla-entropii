@@ -109,6 +109,8 @@
   uniform float uRightWallX;
   uniform vec2 uGridCenter;
   uniform float uGridRadius;
+  uniform float uFormType;
+  uniform vec2 uLightPos;
   uniform vec4 uFloorBins[${BIN_COUNT}];
 
   void main() {
@@ -119,16 +121,18 @@
     float bgDist = length(px - bgCenter) / (length(uResolution) * 0.72);
     vec3 col = mix(uBgInner, uBgOuter, clamp(bgDist, 0.0, 1.0));
 
-    // Wolumetryczne światło galeryjne opadające z góry-lewo
-    vec2 lightSrc = vec2(uResolution.x * 0.14, -uResolution.y * 0.28);
+    // Wolumetryczne światło galeryjne kierowane delikatnie w stronę ruchomego reflektora
+    vec2 lightSrc = vec2(mix(uResolution.x * 0.14, uLightPos.x, 0.25), -uResolution.y * 0.28);
     vec2 toPx = px - lightSrc;
+    vec2 toTarget = normalize(uLightPos - lightSrc + vec2(0.001));
+    float targetAngle = atan(toTarget.y, toTarget.x);
     float rayLen = length(toPx);
     float rayAngle = atan(toPx.y, toPx.x);
-    float beam1 = exp(-pow((rayAngle - 0.88) * 5.2, 2.0));
-    float beam2 = exp(-pow((rayAngle - 1.12) * 7.8, 2.0));
-    float beamAtt = exp(-rayLen / max(1.0, length(uResolution) * 0.85));
+    float beam1 = exp(-pow((rayAngle - targetAngle) * 5.0, 2.0));
+    float beam2 = exp(-pow((rayAngle - (targetAngle + 0.24)) * 7.8, 2.0));
+    float beamAtt = exp(-rayLen / max(1.0, length(uResolution) * 0.88));
     float shimmer = 0.88 + 0.12 * sin(rayAngle * 14.0 + uTime * 0.28);
-    col += uSpotColor * (beam1 * 0.042 + beam2 * 0.022) * beamAtt * shimmer;
+    col += uSpotColor * (beam1 * 0.048 + beam2 * 0.024) * beamAtt * shimmer;
 
     // Oddychająca poświata za monolitem
     float haloDist = length(px - uGridCenter) / max(1.0, uGridRadius * 1.12);
@@ -136,16 +140,29 @@
     float halo = pow(max(0.0, 1.0 - haloDist), 1.95) * uAmbientGlow.a * breath;
     col += uAmbientGlow.rgb * halo * 1.25;
 
-    // Precyzyjna, muzealna rama matrycy docelowej (widoczna w FALL/REST/DEFRAG)
+    // Precyzyjna, architektoniczna rama dopasowana do aktualnej formy rzeźby
     if (uMatrixAlpha > 0.001) {
-      vec2 padMin = uMatrixRect.xy - vec2(7.0);
-      vec2 padMax = uMatrixRect.zw + vec2(7.0);
-      bool insideX = px.x >= padMin.x && px.x <= padMax.x;
-      bool insideY = px.y >= padMin.y && px.y <= padMax.y;
-      bool onBorder = (insideX && (abs(px.y - padMin.y) < 0.7 || abs(px.y - padMax.y) < 0.7)) ||
-                      (insideY && (abs(px.x - padMin.x) < 0.7 || abs(px.x - padMax.x) < 0.7));
+      bool onBorder = false;
+      if (uFormType < 0.5) {
+        vec2 padMin = uMatrixRect.xy - vec2(7.0);
+        vec2 padMax = uMatrixRect.zw + vec2(7.0);
+        bool insideX = px.x >= padMin.x && px.x <= padMax.x;
+        bool insideY = px.y >= padMin.y && px.y <= padMax.y;
+        onBorder = (insideX && (abs(px.y - padMin.y) < 0.7 || abs(px.y - padMax.y) < 0.7)) ||
+                   (insideY && (abs(px.x - padMin.x) < 0.7 || abs(px.x - padMax.x) < 0.7));
+      } else if (uFormType < 2.5) {
+        float ringR = min(uMatrixRect.z - uMatrixRect.x, uMatrixRect.w - uMatrixRect.y) * 0.52 + 8.0;
+        float distC = length(px - uGridCenter);
+        onBorder = abs(distC - ringR) < 0.75;
+      } else {
+        vec2 mSize = max(vec2(1.0), uMatrixRect.zw - uMatrixRect.xy);
+        float rx = mSize.x * 0.45 + 10.0;
+        float ry = mSize.y * 0.52 + 10.0;
+        float dDiam = abs(px.x - uGridCenter.x) / rx + abs(px.y - uGridCenter.y) / ry;
+        onBorder = abs(dDiam - 1.0) < 0.0045;
+      }
       if (onBorder) {
-        col = mix(col, uHorizonGlow, 0.11 * uMatrixAlpha);
+        col = mix(col, uHorizonGlow, 0.12 * uMatrixAlpha);
       }
     }
 
@@ -283,9 +300,10 @@
   layout(location = 1) in vec4 aPosAngSize;  // x, y, angle, size
   layout(location = 2) in vec4 aColorFlash;  // r, g, b, flash
   layout(location = 3) in vec4 aMeta;        // depthAO, spinEnergy, kintsugi, seed
-  layout(location = 4) in vec4 aSculpt;      // tiltX, tiltY, accentMask, bloomBoost
+  layout(location = 4) in vec4 aSculpt;      // tiltX, tiltY, accentMask, depthZ
 
   uniform vec2 uResolution;
+  uniform vec2 uCamOffset;
 
   out vec2 vLocal;
   out vec3 vColor;
@@ -295,11 +313,21 @@
   out vec2 vRotCS;
   out vec4 vMeta;
   out vec4 vSculpt;
+  out vec2 vWorldPos;
+  out float vDepthZ;
 
   void main() {
     float c = cos(aPosAngSize.z);
     float s = sin(aPosAngSize.z);
-    float padSize = aPosAngSize.w + 6.5;
+
+    // Projekcja perspektywiczna osi Z + delikatna paralaksa kamery
+    float depthZ = aSculpt.w;
+    float persp = 880.0 / max(420.0, 880.0 + depthZ);
+    vec2 screenCenter = uResolution * 0.5;
+    vec2 projCenter = screenCenter + (aPosAngSize.xy - screenCenter + uCamOffset * (1.0 - persp * 0.65)) * persp;
+
+    float sizeP = aPosAngSize.w * persp;
+    float padSize = sizeP + 6.5 * persp;
     vec2 scaled = aCorner * padSize;
 
     // Delikatne 3D skrócenie perspektywiczne przy obrocie fasetek (tiltX, tiltY)
@@ -308,7 +336,7 @@
     vec2 tilted = vec2(scaled.x * scaleX, scaled.y * scaleY);
 
     vec2 rotated = vec2(tilted.x * c - tilted.y * s, tilted.x * s + tilted.y * c);
-    vec2 world = aPosAngSize.xy + rotated;
+    vec2 world = projCenter + rotated;
 
     vec2 clip = (world / uResolution) * 2.0 - 1.0;
     clip.y = -clip.y;
@@ -317,11 +345,13 @@
     vLocal = scaled;
     vColor = aColorFlash.rgb;
     vFlash = aColorFlash.a;
-    vSize = aPosAngSize.w;
+    vSize = sizeP;
     vAngle = aPosAngSize.z;
     vRotCS = vec2(c, s);
     vMeta = aMeta;
     vSculpt = aSculpt;
+    vWorldPos = projCenter;
+    vDepthZ = depthZ;
   }`;
 
   const TILE_FS = `#version 300 es
@@ -334,13 +364,17 @@
   in float vAngle;
   in vec2 vRotCS;
   in vec4 vMeta;   // depthAO, spinEnergy, kintsugi, seed
-  in vec4 vSculpt; // tiltX, tiltY, accentMask, bloomBoost
+  in vec4 vSculpt; // tiltX, tiltY, accentMask, depthZ
+  in vec2 vWorldPos;
+  in float vDepthZ;
 
   uniform float uMaterial; // 0 = metal, 1 = ceramic, 2 = glass
   uniform vec3 uFlashColor;
   uniform vec3 uKintsugiColor;
   uniform vec3 uHorizonGlow;
   uniform vec3 uSpotColor;
+  uniform vec2 uLightPos;
+  uniform float uTime;
 
   out vec4 outColor;
 
@@ -352,7 +386,6 @@
     float tiltX = vSculpt.x;
     float tiltY = vSculpt.y;
     float accent = vSculpt.z;
-    float bloomBoost = vSculpt.w;
 
     float halfSize = vSize * 0.5;
     float radius = clamp(vSize * 0.17, 1.4, 2.8);
@@ -394,9 +427,11 @@
       1.0 - edgeMask * 0.30
     ));
 
-    // Dwuświatłowe oświetlenie galeryjne (key + rim/fill)
+    // Dwuświatłowe oświetlenie galeryjne z ruchomym reflektorem śledzącym kursor
     vec3 V = vec3(0.0, 0.0, 1.0);
-    vec3 L1 = normalize(vec3(-0.52, -0.68, 0.52));
+    vec3 Lkey = normalize(vec3(-0.52, -0.68, 0.52));
+    vec3 Ldyn = normalize(vec3((uLightPos - vWorldPos) * 0.0034, 0.68));
+    vec3 L1 = normalize(mix(Lkey, Ldyn, 0.58));
     vec3 L2 = normalize(vec3(0.48, 0.70, 0.52));
     vec3 H1 = normalize(L1 + V);
     vec3 H2 = normalize(L2 + V);
@@ -408,44 +443,48 @@
     float spec2 = pow(max(0.0, dot(N, H2)), 20.0);
     float fresnel = pow(1.0 - max(0.0, dot(N, V)), 3.0);
 
+    // Oddychający nurt płynnego złota w żyłach
+    float veinFlow = 0.80 + 0.34 * sin(vWorldPos.x * 0.013 + vWorldPos.y * 0.009 - uTime * 1.45);
+    float depthShade = 1.0 - clamp(vDepthZ / 260.0, -0.14, 0.22);
+
     vec3 col = vColor;
     // Subtelny gradient głębi po powierzchni fasetki
     float crownShade = 1.0 + ((-vLocal.x - vLocal.y) / max(1.0, vSize)) * 0.14;
-    col *= crownShade * (0.72 + diff1 * 0.52 + diff2 * 0.16);
+    col *= crownShade * depthShade * (0.72 + diff1 * 0.52 + diff2 * 0.16);
 
     // Wewnętrzne krawędzie korony szlifu (micro-chamfer highlight)
     float innerRidge = exp(-pow(abs(-sdf - bevelWidth * 0.85) * 1.4, 2.0));
 
     if (uMaterial < 0.5) {
-      // Obsidian & Liquid Gold: anizotropowy metal + rzeźbiarskie złoto
+      // Obsidian & Liquid Gold: anizotropowy metal + rzeźbiarskie płynące złoto
       float brush = sin(vLocal.y * 2.5 + vLocal.x * 0.25 + seed * 6.28) * 0.015;
       float metallic = mix(0.42, 1.35, accent);
       col += mix(uSpotColor, uKintsugiColor, accent) * spec1 * (0.55 + metallic * 0.55 + spinEnergy * 0.45);
       col += uHorizonGlow * spec2 * 0.22 * (0.4 + accent * 0.6);
-      col += uKintsugiColor * innerRidge * (0.04 + accent * 0.28 + spinEnergy * 0.14);
+      col += uKintsugiColor * innerRidge * (0.04 + accent * 0.30 * veinFlow + spinEnergy * 0.14);
       col += uHorizonGlow * fresnel * (0.14 + accent * 0.30);
-      // Delikatna emisja płynnego złota zasilająca FBO bloom
-      col += vColor * accent * (0.28 + spinEnergy * 0.25 + bloomBoost * 0.25);
+      // Delikatna, żywa emisja płynnego złota zasilająca FBO bloom
+      col += vColor * accent * (0.30 * veinFlow + spinEnergy * 0.26);
       col += vec3(brush);
     } else if (uMaterial < 1.5) {
-      // Alabaster, Terakota i Kintsugi: aksamitna ceramika + złote żyły
+      // Alabaster, Terakota i Kintsugi: aksamitna ceramika + żywe złote szwy
       float grain = sin(vLocal.x * 3.2 + seed * 19.0) * cos(vLocal.y * 2.8 - seed * 11.0) * 0.016;
       col += uSpotColor * spec1 * (0.26 + accent * 0.52);
       col += uKintsugiColor * spec2 * 0.14;
       float veinLine = smoothstep(0.56, 0.94, sin((vLocal.x * 0.88 - vLocal.y * 0.72) * 1.15 + seed * 9.0));
-      float goldPower = max(kintsugi, accent * 0.65);
-      col += uKintsugiColor * (edgeMask * goldPower * 0.92 + veinLine * goldPower * 0.32);
-      col += uKintsugiColor * innerRidge * accent * 0.22;
-      col += vColor * accent * 0.18;
+      float goldPower = max(kintsugi, accent * 0.65 * veinFlow);
+      col += uKintsugiColor * (edgeMask * goldPower * 0.94 + veinLine * goldPower * 0.34);
+      col += uKintsugiColor * innerRidge * accent * 0.24 * veinFlow;
+      col += vColor * accent * 0.20 * veinFlow;
       col += vec3(grain);
     } else {
       // Szafir i Srebrna Zorza: czysty kryształ z chłodną refrakcją i srebrnym połyskiem
       float innerCore = 1.0 - smoothstep(0.0, halfSize * 0.95, length(vLocal));
-      col += vColor * (0.22 + accent * 0.32 + spinEnergy * 0.18) * innerCore;
+      col += vColor * (0.22 + accent * 0.34 * veinFlow + spinEnergy * 0.18) * innerCore;
       col += uSpotColor * spec1 * (0.72 + accent * 0.55 + spinEnergy * 0.40);
       col += uKintsugiColor * spec2 * 0.32;
       col += uKintsugiColor * fresnel * (0.30 + accent * 0.38);
-      col += uKintsugiColor * innerRidge * (0.12 + accent * 0.24);
+      col += uKintsugiColor * innerRidge * (0.12 + accent * 0.26);
       alpha *= 0.94;
     }
 
@@ -570,6 +609,8 @@
   uniform sampler2D uBloomTex;
   uniform float uBloomStrength;
   uniform float uTime;
+  uniform vec4 uShockwave; // originU, originV, radius, strength
+  uniform vec2 uResolution;
 
   vec3 acesFilm(vec3 x) {
     const float a = 2.51;
@@ -587,8 +628,31 @@
   }
 
   void main() {
-    vec3 scene = texture(uSceneTex, vUv).rgb;
-    vec3 bloom = texture(uBloomTex, vUv).rgb;
+    vec2 uv = vUv;
+    float chromShift = 0.0;
+
+    // Soczewkowa fala uderzeniowa z pryzmatyczną dyspersją
+    if (uShockwave.w > 0.001) {
+      float aspect = uResolution.x / max(1.0, uResolution.y);
+      vec2 origin = vec2(uShockwave.x, 1.0 - uShockwave.y);
+      vec2 diff = uv - origin;
+      vec2 diffA = vec2(diff.x * aspect, diff.y);
+      float dist = length(diffA);
+      float ring = exp(-pow((dist - uShockwave.z) * 20.0, 2.0)) * uShockwave.w;
+      vec2 dir = dist > 0.0001 ? normalize(diff) : vec2(0.0);
+      uv += dir * ring * 0.015;
+      chromShift = ring * 0.0028;
+    }
+
+    vec3 scene;
+    if (chromShift > 0.0001) {
+      scene.r = texture(uSceneTex, uv + vec2(chromShift, 0.0)).r;
+      scene.g = texture(uSceneTex, uv).g;
+      scene.b = texture(uSceneTex, uv - vec2(chromShift, 0.0)).b;
+    } else {
+      scene = texture(uSceneTex, uv).rgb;
+    }
+    vec3 bloom = texture(uBloomTex, uv).rgb;
     vec3 hdr = scene + bloom * uBloomStrength;
 
     // Kinowe mapowanie tonalne ACES (zero przepalonych białych plam!)
@@ -622,9 +686,15 @@
       this._cachedThemeId = null;
       this._cachedBlockCount = 0;
       this._cachedVariation = -1;
+      this._cachedFormVersion = -1;
       this._blockColors01 = null; // Float32Array (N * 3)
       this._blockAccent = null;   // Float32Array (N)
       this._blockColorsCss = null;
+
+      this._camX = 0;
+      this._camY = 0;
+      this._lightX = 640;
+      this._lightY = 240;
 
       this._instanceData = new Float32Array(0);
       this._floorBins = new Float32Array(BIN_COUNT * 4);
@@ -859,6 +929,8 @@
           uRightWallX: gl.getUniformLocation(bgProg, 'uRightWallX'),
           uGridCenter: gl.getUniformLocation(bgProg, 'uGridCenter'),
           uGridRadius: gl.getUniformLocation(bgProg, 'uGridRadius'),
+          uFormType: gl.getUniformLocation(bgProg, 'uFormType'),
+          uLightPos: gl.getUniformLocation(bgProg, 'uLightPos'),
           uFloorBins: gl.getUniformLocation(bgProg, 'uFloorBins'),
         };
 
@@ -869,11 +941,14 @@
 
         this.tileLoc = {
           uResolution: gl.getUniformLocation(tileProg, 'uResolution'),
+          uCamOffset: gl.getUniformLocation(tileProg, 'uCamOffset'),
           uMaterial: gl.getUniformLocation(tileProg, 'uMaterial'),
           uFlashColor: gl.getUniformLocation(tileProg, 'uFlashColor'),
           uKintsugiColor: gl.getUniformLocation(tileProg, 'uKintsugiColor'),
           uHorizonGlow: gl.getUniformLocation(tileProg, 'uHorizonGlow'),
           uSpotColor: gl.getUniformLocation(tileProg, 'uSpotColor'),
+          uLightPos: gl.getUniformLocation(tileProg, 'uLightPos'),
+          uTime: gl.getUniformLocation(tileProg, 'uTime'),
         };
 
         this.trailLoc = {
@@ -894,6 +969,8 @@
           uBloomTex: gl.getUniformLocation(compositeProg, 'uBloomTex'),
           uBloomStrength: gl.getUniformLocation(compositeProg, 'uBloomStrength'),
           uTime: gl.getUniformLocation(compositeProg, 'uTime'),
+          uShockwave: gl.getUniformLocation(compositeProg, 'uShockwave'),
+          uResolution: gl.getUniformLocation(compositeProg, 'uResolution'),
         };
 
         gl.enable(gl.BLEND);
@@ -1011,21 +1088,27 @@
         rgb = lerp3(rgb, veinHot, smoothstep(0.022, 0.0, Math.min(crack1, crack2)) * 0.72);
         accent = clamp01(seam * 0.95 + terraBand * 0.16);
       } else {
-        // Szafir i Srebrna Zorza (polarSilk — zero cukierkowego różu!)
-        const curtain1 = Math.sin(u * 6.2 + Math.sin(v * 3.4 + shift) * 1.4 + shift * 0.4);
-        const curtain2 = Math.cos(u * 4.5 - v * 2.8 + shift * 0.6);
-        const silk = clamp01((curtain1 * 0.5 + curtain2 * 0.5) * 0.5 + 0.5);
-        const vertFade = smoothstep(0.0, 0.55, 1.0 - Math.abs(v - 0.44) * 1.35);
+        // Szafir i Srebrna Zorza: wielowarstwowe, jedwabiste kurtyny polarne z platynowymi włóknami
+        const w1 = Math.sin(u * 7.2 + Math.sin(v * 3.8 + shift) * 1.35 + shift * 0.4);
+        const w2 = Math.sin(u * 12.6 - Math.cos(v * 2.9 - shift * 0.5) * 1.1 + 1.4);
+        const w3 = Math.cos(u * 5.0 + v * 4.2 + shift * 0.8);
+        const ribbon1 = smoothstep(0.32, 0.94, w1 * 0.5 + 0.5);
+        const ribbon2 = smoothstep(0.55, 0.97, w2 * 0.5 + 0.5) * 0.72;
+        const ribbon3 = smoothstep(0.62, 0.98, w3 * 0.5 + 0.5) * 0.45;
+        const vertFade = smoothstep(0.0, 0.62, 1.0 - Math.abs(v - 0.42) * 1.42);
+        const silk = clamp01(Math.max(ribbon1, ribbon2, ribbon3) * (0.38 + 0.62 * vertFade));
 
-        rgb = lerp3(baseDark, baseMid, smoothstep(0.08, 0.65, silk));
-        rgb = lerp3(rgb, baseLight, smoothstep(0.45, 0.92, silk) * 0.82);
-
-        const auroraBand = smoothstep(0.46, 0.92, silk) * (0.45 + 0.55 * vertFade);
-        const silverCrest = smoothstep(0.76, 0.98, silk) * (0.42 + 0.58 * vertFade);
-        rgb = lerp3(rgb, veinMid, auroraBand * 0.88);
-        rgb = lerp3(rgb, veinBright, smoothstep(0.55, 0.96, auroraBand) * 0.92);
-        rgb = lerp3(rgb, veinHot, silverCrest * 0.94);
-        accent = clamp01(auroraBand * 0.65 + silverCrest * 0.65);
+        rgb = lerp3(baseDark, baseMid, smoothstep(0.05, 0.52, silk + shadeJitter * 0.4));
+        rgb = lerp3(rgb, baseLight, smoothstep(0.28, 0.78, silk) * 0.78);
+        rgb = lerp3(rgb, veinMid, smoothstep(0.42, 0.86, silk) * 0.92);
+        rgb = lerp3(rgb, veinBright, smoothstep(0.64, 0.96, silk) * 0.95);
+        // Cienkie srebrno-platynowe włókna na grzbietach kurtyn
+        const filament = Math.max(
+          smoothstep(0.84, 0.99, ribbon1),
+          smoothstep(0.88, 0.995, w2 * 0.5 + 0.5)
+        ) * (0.4 + 0.6 * vertFade);
+        rgb = lerp3(rgb, veinHot, filament * 0.92);
+        accent = clamp01(silk * 0.55 + filament * 0.65);
       }
 
       const scale = 1 + shadeJitter * (0.65 - accent * 0.35);
@@ -1037,13 +1120,15 @@
       };
     }
 
-    _ensureColors(theme, blocks, cycleCount) {
+    _ensureColors(theme, blocks, cycleCount, formVersion) {
       const count = blocks.length;
       const variation = (cycleCount || 0) % 6;
+      const fv = formVersion || 0;
       if (
         this._cachedThemeId === theme.id &&
         this._cachedBlockCount === count &&
-        this._cachedVariation === variation
+        this._cachedVariation === variation &&
+        this._cachedFormVersion === fv
       ) {
         return;
       }
@@ -1069,6 +1154,7 @@
       this._cachedThemeId = theme.id;
       this._cachedBlockCount = count;
       this._cachedVariation = variation;
+      this._cachedFormVersion = fv;
       this._blockColors01 = colors01;
       this._blockAccent = accents;
       this._blockColorsCss = colorsCss;
@@ -1123,6 +1209,25 @@
       const flashRgb = hexToRgb01(theme.flashColor);
       const horizonGlow = hexToRgb01(theme.horizonGlow || theme.flashColor);
       const spotColor = hexToRgb01(theme.spotColor || theme.flashColor);
+
+      // Płynna paralaksa kamery i ruchomy reflektor galeryjny śledzący kursor (lub leniwa ósemka)
+      const targetCamX = state.hoverActive
+        ? ((state.hoverX / Math.max(1, state.width)) - 0.5) * 28
+        : Math.sin(t * 0.28) * 10;
+      const targetCamY = state.hoverActive
+        ? ((state.hoverY / Math.max(1, state.height)) - 0.5) * 18
+        : Math.cos(t * 0.21) * 7;
+      this._camX += (targetCamX - this._camX) * 0.08;
+      this._camY += (targetCamY - this._camY) * 0.08;
+
+      const targetLightX = state.hoverActive
+        ? state.hoverX
+        : state.width * (0.5 + Math.sin(t * 0.34) * 0.28);
+      const targetLightY = state.hoverActive
+        ? state.hoverY
+        : state.height * (0.30 + Math.sin(t * 0.68) * 0.14);
+      this._lightX += (targetLightX - this._lightX) * 0.09;
+      this._lightY += (targetLightY - this._lightY) * 0.09;
 
       let trailCount = 0;
 
@@ -1182,7 +1287,7 @@
         inst[io + 12] = b.tiltX || 0;
         inst[io + 13] = b.tiltY || 0;
         inst[io + 14] = acc;
-        inst[io + 15] = flash * 0.8 + kintsugi * 0.5;
+        inst[io + 15] = b.z || 0;
 
         // Smugi lotu dla szybkich kryształków w FALL / DEFRAG
         if (trailCount < MAX_TRAILS - 180) {
@@ -1318,6 +1423,8 @@
       gl.uniform1f(this.bgLoc.uRightWallX, layout.rightWallX);
       gl.uniform2f(this.bgLoc.uGridCenter, layout.gridCenterX, layout.gridCenterY);
       gl.uniform1f(this.bgLoc.uGridRadius, Math.max(layout.gridWidth, layout.gridHeight) * 0.9);
+      gl.uniform1f(this.bgLoc.uFormType, state.sculptureForm || 0);
+      gl.uniform2f(this.bgLoc.uLightPos, this._lightX, this._lightY);
       gl.uniform4fv(this.bgLoc.uFloorBins, bins);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -1361,11 +1468,14 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, inst.subarray(0, count * FLOATS_PER_INSTANCE));
       gl.uniform2f(this.tileLoc.uResolution, state.width, state.height);
+      gl.uniform2f(this.tileLoc.uCamOffset, this._camX, this._camY);
       gl.uniform1f(this.tileLoc.uMaterial, materialToId(theme.material));
       gl.uniform3f(this.tileLoc.uFlashColor, flashRgb[0], flashRgb[1], flashRgb[2]);
       gl.uniform3f(this.tileLoc.uKintsugiColor, kintsugiRgb[0], kintsugiRgb[1], kintsugiRgb[2]);
       gl.uniform3f(this.tileLoc.uHorizonGlow, horizonGlow[0], horizonGlow[1], horizonGlow[2]);
       gl.uniform3f(this.tileLoc.uSpotColor, spotColor[0], spotColor[1], spotColor[2]);
+      gl.uniform2f(this.tileLoc.uLightPos, this._lightX, this._lightY);
+      gl.uniform1f(this.tileLoc.uTime, t);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
 
       // 1D. Addytywne smugi lotu i mikro-iskry
@@ -1419,6 +1529,15 @@
       gl.uniform1i(this.compositeLoc.uBloomTex, 1);
       gl.uniform1f(this.compositeLoc.uBloomStrength, theme.material === 'glass' ? 0.52 : 0.44);
       gl.uniform1f(this.compositeLoc.uTime, t);
+      const sw = state.shockwave;
+      gl.uniform4f(
+        this.compositeLoc.uShockwave,
+        sw && sw.active ? sw.u : 0.5,
+        sw && sw.active ? sw.v : 0.5,
+        sw && sw.active ? sw.radius : 0.0,
+        sw && sw.active ? sw.strength : 0.0
+      );
+      gl.uniform2f(this.compositeLoc.uResolution, state.width, state.height);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.activeTexture(gl.TEXTURE0);
       gl.enable(gl.BLEND);
@@ -1458,7 +1577,7 @@
 
     render(state) {
       const theme = (root.THEMES && root.THEMES[state.themeId]) || root.THEMES.obsidian;
-      this._ensureColors(theme, state.blocks, state.cycleCount);
+      this._ensureColors(theme, state.blocks, state.cycleCount, state.formVersion);
 
       if (this.gl) {
         this._renderWebGL2(state, theme);

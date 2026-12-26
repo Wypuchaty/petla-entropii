@@ -1,7 +1,7 @@
 # Plan projektu: petla-entropii
 
 - **Data utworzenia:** 2026-12-26
-- **Status:** Gotowe (Faza 0 + Faza 1 + Faza 2 + Faza 3 ukończone i zweryfikowane)
+- **Status:** Gotowe (Faza 0–4 ukończone i zweryfikowane)
 - **Cel:** Relaksacyjna aplikacja wyświetlająca hipnotyczną pętlę 4 faz (`ORDER → FALL → REST → DEFRAG`) jako **Kryształowy Piasek / Mikro-defragmentator** (1600 mikrokostek na desktopie / 1512 w pionie na telefonie) renderowany w **WebGL2 Instancing** (z automatycznym fallbackiem na Canvas 2D), własną fizyką granularną Zero-GC i 100% syntezą **Web Audio API**.
 
 ## Architektura (3 warstwy, zero zewnętrznych zależności)
@@ -45,9 +45,16 @@ Dodatkowo:
 - [x] Dodać addytywne smugi lotu, Zero-GC ring buffer mikro-iskier (`MAX_SPARKS = 180`), wolumetryczne światło galeryjne, kaustykę w bazaltowej podłodze i kinetyczną falę 3D pod kursorem w `ORDER`.
 - [x] Zweryfikować i iterować na zrzutach ekranu (`1280×720` + `390×844`): naprawiono odwrócony `smoothstep()` w JS i wyważono Kawase Bloom — `60 FPS`, `webgl2 dpr=1.5`, `restΔ 0px`, `over 0px`, `0` błędów.
 
+### Faza 4 — „ŻYWA RZEŹBA 3D & MORFING FORM”
+- [x] Dodać 4 morfujące rzeźby co cykl (`_assignSculptureTargets`: **Monolit**, **Zaćmienie / Pierścień**, **Spirala Fibonacciego**, **Kryształowy Diament**) oraz skrót `G` do ich przełączania.
+- [x] Dodać prawdziwą głębię `Z` z projekcją perspektywiczną i paralaksą kamery (`TILE_VS`), żywym reliefem w `ORDER` oraz 3D łukami w `FALL`/`DEFRAG`.
+- [x] Dodać ruchomy reflektor galeryjny śledzący kursor, soczewkową falę uderzeniową z mikro-dyspersją w `COMPOSITE_FS`, oddychający nurt w złotych żyłach oraz wielowarstwowe kurtyny zorzy (`polarSilk`).
+- [x] Dopasować architektoniczną ramę w `BG_FS` do kształtu rzeźby (prostokąt / okrąg / romb) i przełączyć `sw.js` na strategię *network-first* (zawsze świeży kod online + pełne offline PWA).
+- [x] Zweryfikować wszystkie 4 rzeźby, falę uderzeniową i `DEFRAG` 3D na desktopie (`1280×720`) i telefonie (`390×844`): 0 błędów w konsoli, `restΔ 0px`, `over 0px`, `60 FPS`.
+
 ## Decyzje
 
 - **2026-12-26:** Wybrano **Kierunek 3 — Kryształowy Piasek / Mikro-defragmentator**.
 - **2026-12-26:** WebGL2 Instancing (1 draw call dla 1512–1600 kostek) + Zero-GC `Int32Array` spatial hash + adaptacyjny bezpiecznik DPR.
 - **2026-12-26:** Wprowadzono 3 rotujące choreografie `DEFRAG` (tryb 0: falujący strumień od lewego górnego rogu, tryb 1: `Surface-Peel` od powierzchni kopca, tryb 2: fazowy skaner światła z wiązką w shaderze tła) oraz twarde ograniczenie `ctrlY` w krzywych Béziera (`overshoot === 0px`).
-- **2026-12-26 (Faza 3):** Odejście od tęczowych gradientów na rzecz proceduralnych wzorów galeryjnych (`goldVeins`, `zenWaves`, `polarSilk`), prawdziwego FBO Kawase Bloom (quarter-res) i ACES Filmic Tone Mapping przy zachowaniu 60 FPS na desktopie i telefonie.
+- **2026-12-26 (Faza 4):** Morfowanie między 4 formami rzeźbiarskimi co cykl (`Monolit`, `Zaćmienie`, `Spirala Fibonacciego`, `Diament`), projekcja perspektywiczna osi `Z` z paralaksą, ruchome światło galeryjne, soczewkowa fala uderzeniowa w `COMPOSITE_FS` oraz `sw.js` w trybie *network-first*.

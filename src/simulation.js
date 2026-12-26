@@ -93,6 +93,10 @@
       this.restIdleTimer = 0;
       this.restExtraDuration = 0;
       this.forcedDefragMode = null;
+      this.sculptureForm = 0; // 0=Monolit, 1=Zaćmienie, 2=Spirala Fibonacciego, 3=Diament
+      this.forcedForm = null;
+      this.formVersion = 0;
+      this.shockwave = { active: false, u: 0.5, v: 0.45, radius: 0, strength: 0 };
       this._fractureOrigin = null;
       this._pileTopY = new Float32Array(32);
 
@@ -207,18 +211,23 @@
             size: blockSize,
             targetX,
             targetY,
+            targetZ: 0,
+            targetAngle: 0,
             x: targetX,
             y: targetY,
+            z: 0,
             prevX: targetX,
             prevY: targetY,
             vx: 0,
             vy: 0,
+            vz: 0,
             angle: 0,
             angVel: 0,
             tiltX: 0,
             tiltY: 0,
             restX: targetX,
             restY: targetY,
+            restZ: 0,
             restAngle: 0,
             released: false,
             releaseDelay: 0,
@@ -247,10 +256,16 @@
       this.cellHead = new Int32Array(this.hashCols * this.hashRows);
       this.cellNext = new Int32Array(count);
 
+      this.forcedForm = this.forcedForm;
+      this.sculptureForm = this.forcedForm !== null ? this.forcedForm : 0;
+      this._assignSculptureTargets(this.sculptureForm, true);
+
       this.phase = PHASES.ORDER;
       this.phaseTime = 0;
       this.settleTimer = 0;
       this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 4;
+      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 4;
+      this._assignSculptureTargets(nextForm, false);
       this.scannerPos = -1;
       this.scannerAlpha = 0;
       this.defragCompleteFired = false;
@@ -258,12 +273,163 @@
       this.completeSweep = -1;
       this.resonanceWave = -1;
       this.resonanceOrigin = { u: 0.5, v: 0.5, radial: false };
+      this.shockwave.active = false;
+      this.shockwave.strength = 0;
       this.restDisturbed = false;
       this.restIdleTimer = 0;
       this.restExtraDuration = 0;
       this._fractureOrigin = null;
       this.maxDefragOvershootPx = 0;
       this.sparkLife.fill(0);
+    }
+
+    _assignSculptureTargets(formIndex, snapPositions) {
+      const form = ((formIndex | 0) % 4 + 4) % 4;
+      this.sculptureForm = form;
+      this.formVersion += 1;
+
+      const blocks = this.blocks;
+      const count = blocks.length;
+      const { cols, rows, blockSize, gap, gridLeft, gridTop, gridWidth, gridHeight, gridCenterX, gridCenterY, floorY } = this.layout;
+      const minY = gridTop;
+      const maxY = Math.max(minY + 80, floorY - blockSize * 4.5);
+      const availH = maxY - minY;
+      const safeCenterY = minY + availH * 0.48;
+      const maxR = Math.min(gridWidth * 0.46, availH * 0.46);
+
+      if (form === 0) {
+        // Forma 0: Monolit (klasyczna tafla z reliefem 3D)
+        for (let i = 0; i < count; i++) {
+          const b = blocks[i];
+          const u = cols > 1 ? b.col / (cols - 1) : 0.5;
+          const v = rows > 1 ? b.row / (rows - 1) : 0.5;
+          b.u = u;
+          b.v = v;
+          b.targetX = gridLeft + b.col * (blockSize + gap) + blockSize * 0.5;
+          b.targetY = gridTop + b.row * (blockSize + gap) + blockSize * 0.5;
+          b.targetZ = 0;
+          b.targetAngle = 0;
+        }
+      } else if (form === 1) {
+        // Forma 1: Zaćmienie (monumentalny pierścień z obsydianu i złota)
+        const innerR = maxR * 0.42;
+        const outerR = maxR * 1.0;
+        const ringSpacing = Math.max(blockSize * 1.08, 9.5);
+        const numRings = Math.max(5, Math.round((outerR - innerR) / ringSpacing));
+        let sumR = 0;
+        const radii = new Float32Array(numRings);
+        for (let r = 0; r < numRings; r++) {
+          const frac = numRings > 1 ? r / (numRings - 1) : 0.5;
+          radii[r] = innerR + frac * (outerR - innerR);
+          sumR += radii[r];
+        }
+        let assigned = 0;
+        for (let r = 0; r < numRings; r++) {
+          const isLast = r === numRings - 1;
+          let ringCount = isLast ? count - assigned : Math.round((radii[r] / sumR) * count);
+          if (ringCount < 1) ringCount = 1;
+          if (assigned + ringCount > count) ringCount = count - assigned;
+          const radius = radii[r];
+          const phaseShift = r * 0.14;
+          for (let k = 0; k < ringCount; k++) {
+            const b = blocks[assigned++];
+            const theta = (k / ringCount) * Math.PI * 2 + phaseShift;
+            const tx = gridCenterX + Math.cos(theta) * radius;
+            const ty = clamp(safeCenterY + Math.sin(theta) * radius, minY, maxY);
+            b.targetX = tx;
+            b.targetY = ty;
+            b.targetZ = Math.sin(theta * 2.0 + r * 0.5) * 6;
+            b.targetAngle = theta;
+            b.u = clamp((tx - (gridCenterX - maxR)) / (2 * maxR), 0, 1);
+            b.v = clamp((ty - (safeCenterY - maxR)) / (2 * maxR), 0, 1);
+          }
+        }
+      } else if (form === 2) {
+        // Forma 2: Spirala Fibonacciego (Phyllotaxis — Złoty Kąt)
+        const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+        for (let i = 0; i < count; i++) {
+          const b = blocks[i];
+          const t = (i + 0.5) / count;
+          const radius = maxR * 0.98 * Math.sqrt(t);
+          const theta = i * GOLDEN_ANGLE;
+          const tx = gridCenterX + Math.cos(theta) * radius;
+          const ty = clamp(safeCenterY + Math.sin(theta) * radius, minY, maxY);
+          b.targetX = tx;
+          b.targetY = ty;
+          b.targetZ = (1 - t) * 18 - 6;
+          b.targetAngle = theta + Math.PI * 0.25;
+          b.u = clamp((tx - (gridCenterX - maxR)) / (2 * maxR), 0, 1);
+          b.v = clamp((ty - (safeCenterY - maxR)) / (2 * maxR), 0, 1);
+        }
+      } else {
+        // Forma 3: Kryształowy Diament (zagnieżdżony architektoniczny romb)
+        const rx = Math.min(gridWidth * 0.44, maxR * 1.08);
+        const ry = Math.min(availH * 0.47, maxR * 0.99);
+        let assigned = 0;
+        const maxLayers = 32;
+        const layerCounts = new Int32Array(maxLayers);
+        let weightSum = 0;
+        for (let l = 1; l <= maxLayers; l++) weightSum += l;
+        for (let l = 0; l < maxLayers && assigned < count; l++) {
+          const isLast = l === maxLayers - 1;
+          let n = isLast ? count - assigned : Math.max(4, Math.round(((l + 1) / weightSum) * count));
+          if (assigned + n > count) n = count - assigned;
+          layerCounts[l] = n;
+          assigned += n;
+        }
+        assigned = 0;
+        for (let l = 0; l < maxLayers && assigned < count; l++) {
+          const n = layerCounts[l];
+          if (n <= 0) continue;
+          const scale = (l + 1) / maxLayers;
+          for (let k = 0; k < n; k++) {
+            const b = blocks[assigned++];
+            const p = (k / n) * 4;
+            const side = Math.floor(p);
+            const f = p - side;
+            let nx = 0;
+            let ny = 0;
+            if (side === 0) { nx = f; ny = -1 + f; }
+            else if (side === 1) { nx = 1 - f; ny = f; }
+            else if (side === 2) { nx = -f; ny = 1 - f; }
+            else { nx = -1 + f; ny = -f; }
+            const tx = gridCenterX + nx * rx * scale;
+            const ty = clamp(safeCenterY + ny * ry * scale, minY, maxY);
+            b.targetX = tx;
+            b.targetY = ty;
+            b.targetZ = (1 - scale) * 20 - 8;
+            b.targetAngle = Math.PI * 0.25;
+            b.u = clamp((tx - (gridCenterX - rx)) / Math.max(1, 2 * rx), 0, 1);
+            b.v = clamp((ty - (safeCenterY - ry)) / Math.max(1, 2 * ry), 0, 1);
+          }
+        }
+      }
+
+      if (snapPositions) {
+        for (let i = 0; i < count; i++) {
+          const b = blocks[i];
+          b.x = b.targetX;
+          b.y = b.targetY;
+          b.z = b.targetZ;
+          b.prevX = b.targetX;
+          b.prevY = b.targetY;
+          b.angle = b.targetAngle;
+          b.vx = 0;
+          b.vy = 0;
+          b.vz = 0;
+          b.angVel = 0;
+          b.tiltX = 0;
+          b.tiltY = 0;
+        }
+      }
+    }
+
+    triggerShockwave(u, v, strength) {
+      this.shockwave.active = true;
+      this.shockwave.u = clamp(u, 0, 1);
+      this.shockwave.v = clamp(v, 0, 1);
+      this.shockwave.radius = 0.01;
+      this.shockwave.strength = clamp(strength || 0.85, 0, 1.2);
     }
 
     _emitSpark(x, y, vx, vy, life, size, kind) {
@@ -324,6 +490,11 @@
           v: clamp((options.originY - this.layout.gridTop) / Math.max(1, this.layout.gridHeight), 0, 1),
           radial: true,
         };
+        this.triggerShockwave(
+          options.originX / Math.max(1, this.width),
+          options.originY / Math.max(1, this.height),
+          1.0
+        );
         // Elegancki wybuch złotych mikro-iskier w epicentrum pęknięcia
         for (let s = 0; s < 32; s++) {
           const ang = (s / 32) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
@@ -395,9 +566,11 @@
         b.defrag = null;
         b.x = b.targetX;
         b.y = b.targetY;
+        b.z = b.targetZ;
         b.vx = 0;
         b.vy = 0;
-        b.angle = 0;
+        b.vz = 0;
+        b.angle = b.targetAngle;
         b.angVel = 0;
       }
 
@@ -422,6 +595,7 @@
         const push = (120 + pseudoRandom(seed) * 185) * nearBoost;
         b.vx = (dx / len) * push + (pseudoRandom(seed + 1.1) - 0.5) * 130;
         b.vy = (dy / len) * push * 0.55 - 45 + pseudoRandom(seed + 1.9) * 75;
+        b.vz = (pseudoRandom(seed + 4.1) - 0.5) * 240;
         b.angVel = (pseudoRandom(seed + 2.9) - 0.5) * (9.5 + nearBoost * 4.0);
         b.kintsugi = Math.max(b.kintsugi, 0.85);
         b.spinEnergy = Math.max(b.spinEnergy, 0.72);
@@ -444,6 +618,7 @@
         b.vx = (pseudoRandom(seed) - 0.5) * 340;
         b.vy = -45 + pseudoRandom(seed + 1.3) * 85;
       }
+      b.vz = (pseudoRandom(seed + 4.1) - 0.5) * 190;
       b.angVel = (pseudoRandom(seed + 2.9) - 0.5) * 8.0;
       b.kintsugi = Math.max(b.kintsugi, 0.55);
     }
@@ -664,12 +839,14 @@
         const b = this.blocks[i];
         b.vx = 0;
         b.vy = 0;
+        b.vz = 0;
         b.angVel = 0;
         b.tiltX = 0;
         b.tiltY = 0;
         b.shudder = 0;
         b.restX = b.x;
         b.restY = b.y;
+        b.restZ = b.z;
         b.prevX = b.x;
         b.prevY = b.y;
         b.restAngle = b.angle;
@@ -685,6 +862,8 @@
       this.resonanceWave = -1;
       this.defragCompleteFired = false;
       this.defragMode = this.forcedDefragMode !== null ? this.forcedDefragMode : this.cycleCount % 4;
+      const nextForm = this.forcedForm !== null ? this.forcedForm : (this.cycleCount + 1) % 4;
+      this._assignSculptureTargets(nextForm, false);
       this.scannerPos = -1;
       this.scannerAlpha = 0;
       this.restDisturbed = false;
@@ -814,12 +993,16 @@
           liftDuration,
           startX: p0x,
           startY: p0y,
+          startZ: b.z,
+          endZ: b.targetZ,
+          zArc: (b.seed - 0.5) * 155,
           ctrlX,
           ctrlY,
           endX,
           endY,
           startAngle: b.angle,
-          angleDelta: shortestAngleDelta(b.angle, 0),
+          targetAngle: b.targetAngle,
+          angleDelta: shortestAngleDelta(b.angle, b.targetAngle),
           delay,
           duration,
           snapped: false,
@@ -907,13 +1090,22 @@
         }
       }
 
+      if (this.shockwave.active) {
+        this.shockwave.radius += dt * 1.15;
+        this.shockwave.strength = Math.max(0, this.shockwave.strength - dt * 0.92);
+        if (this.shockwave.strength <= 0.005 || this.shockwave.radius > 1.55) {
+          this.shockwave.active = false;
+          this.shockwave.strength = 0;
+        }
+      }
+
       if (this.phase === PHASES.ORDER) {
         this.sheenProgress = clamp(this.phaseTime / this.config.orderDuration, 0, 1);
         if (this.completeSweep >= 0) {
           this.completeSweep += dt * 1.45;
           if (this.completeSweep > 1.35) this.completeSweep = -1;
         }
-        // Kinetyczna fala oddechu + subtelny przechył 3D fasetek pod kursorem
+        // Kinetyczna fala oddechu + żywy relief 3D + przechył fasetek pod kursorem
         const hoverR = 148;
         const hoverRSq = hoverR * hoverR;
         const t = this.elapsedTime;
@@ -921,6 +1113,7 @@
           const b = this.blocks[i];
           let targetTiltX = Math.sin(b.u * 4.2 + b.v * 2.1 - t * 1.35) * 0.14;
           let targetTiltY = Math.cos(b.u * 2.4 - b.v * 3.8 + t * 1.05) * 0.12;
+          let targetZ = b.targetZ + Math.sin(b.u * 4.5 + b.v * 2.5 - t * 1.2) * 14;
           if (this.hoverActive) {
             const dx = b.x - this.hoverX;
             const dy = b.y - this.hoverY;
@@ -931,11 +1124,13 @@
               const ff = f * f;
               targetTiltX += (dx / hoverR) * ff * 0.95;
               targetTiltY += (dy / hoverR) * ff * 0.95;
+              targetZ -= 28 * ff;
               b.snapPulse = Math.max(b.snapPulse, ff * 0.24);
             }
           }
           b.tiltX += (targetTiltX - b.tiltX) * Math.min(1, dt * 8.5);
           b.tiltY += (targetTiltY - b.tiltY) * Math.min(1, dt * 8.5);
+          b.z += (targetZ - b.z) * Math.min(1, dt * 8.0);
         }
         if (this.phaseTime >= this.config.orderDuration) {
           this._beginFall();
@@ -969,6 +1164,10 @@
           if (b.released) {
             b.tiltX += b.angVel * dt * 0.85;
             b.tiltY = Math.sin(b.angle * 1.3 + b.seed * 6.0) * clamp(Math.abs(b.angVel) / 6.0, 0, 0.75);
+            b.z += b.vz * dt;
+            b.vz *= 0.96;
+            if (b.z > 65) { b.z = 65; b.vz = -Math.abs(b.vz) * 0.4; }
+            else if (b.z < -65) { b.z = -65; b.vz = Math.abs(b.vz) * 0.4; }
           }
         }
 
@@ -1025,6 +1224,10 @@
           if (b.released) {
             b.tiltX += b.angVel * dt * 0.85;
             b.tiltY = Math.sin(b.angle * 1.3 + b.seed * 6.0) * clamp(Math.abs(b.angVel) / 6.0, 0, 0.75);
+            b.z += b.vz * dt;
+            b.vz *= 0.96;
+            if (b.z > 65) { b.z = 65; b.vz = -Math.abs(b.vz) * 0.4; }
+            else if (b.z < -65) { b.z = -65; b.vz = Math.abs(b.vz) * 0.4; }
           }
         }
           for (let i = 0; i < this.blocks.length; i++) {
@@ -1093,6 +1296,7 @@
             const mt = 1 - t;
             b.x = mt * mt * d.startX + 2 * mt * t * d.ctrlX + t * t * d.endX;
             b.y = mt * mt * d.startY + 2 * mt * t * d.ctrlY + t * t * d.endY;
+            b.z = d.startZ * (1 - t) + d.endZ * t + Math.sin(rawT * Math.PI) * d.zArc;
             const angleT = Math.min(1, t * 1.15);
             b.angle = d.startAngle + d.angleDelta * (0.22 + 0.78 * angleT);
             b.tiltX = Math.sin(rawT * Math.PI) * (0.85 + b.seed * 0.65);
@@ -1107,7 +1311,8 @@
             b.inFlight = false;
             b.x = d.endX;
             b.y = d.endY;
-            b.angle = 0;
+            b.z = d.endZ;
+            b.angle = d.targetAngle;
             b.tiltX = 0;
             b.tiltY = 0;
             if (!d.snapped) {
@@ -1137,7 +1342,12 @@
           this.defragCompleteFired = true;
           this.completeSweep = 0;
           this.resonanceWave = 0;
-          this.resonanceOrigin = { u: 0.5, v: 0.5, radial: this.defragMode === 3 };
+          this.resonanceOrigin = { u: 0.5, v: 0.5, radial: this.defragMode === 3 || this.sculptureForm > 0 };
+          this.triggerShockwave(
+            this.layout.gridCenterX / Math.max(1, this.width),
+            this.layout.gridCenterY / Math.max(1, this.height),
+            0.78
+          );
           this.scannerAlpha = 0;
           if (this.onDefragComplete) {
             this.onDefragComplete();
@@ -1152,7 +1362,8 @@
             const b = this.blocks[i];
             b.x = b.targetX;
             b.y = b.targetY;
-            b.angle = 0;
+            b.z = b.targetZ;
+            b.angle = b.targetAngle;
             b.inFlight = false;
             b.defrag = null;
           }
@@ -1304,6 +1515,25 @@
       this.defragMode = m;
     }
 
+    setSculptureForm(formIndex) {
+      if (formIndex === null || formIndex === undefined) {
+        this.forcedForm = null;
+        return this.sculptureForm;
+      }
+      const f = ((formIndex | 0) % 4 + 4) % 4;
+      this.forcedForm = f;
+      const snap = this.phase === PHASES.ORDER;
+      this._assignSculptureTargets(f, snap);
+      if (snap) {
+        this.triggerShockwave(
+          this.layout.gridCenterX / Math.max(1, this.width),
+          this.layout.gridCenterY / Math.max(1, this.height),
+          0.62
+        );
+      }
+      return f;
+    }
+
     getState() {
       return {
         phase: this.phase,
@@ -1315,6 +1545,9 @@
         resonanceOrigin: this.resonanceOrigin,
         atmosphereEnergy: this.atmosphereEnergy,
         defragMode: this.defragMode,
+        sculptureForm: this.sculptureForm,
+        formVersion: this.formVersion,
+        shockwave: this.shockwave,
         scannerPos: this.scannerPos,
         scannerAlpha: this.scannerAlpha,
         cycleCount: this.cycleCount,
@@ -1349,6 +1582,7 @@
         restDisturbed: this.restDisturbed,
         cycleCount: this.cycleCount,
         defragMode: this.defragMode,
+        sculptureForm: this.sculptureForm,
         paused: this.paused,
         themeId: this.themeId,
         blockCount: this.blocks.length,

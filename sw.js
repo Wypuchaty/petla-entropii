@@ -1,4 +1,4 @@
-const CACHE_NAME = 'petla-entropii-v3.1';
+const CACHE_NAME = 'petla-entropii-v4.1';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
@@ -38,27 +38,24 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Network-first z fallbackiem do cache: online zawsze najnowsza wersja, offline 100% PWA
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Normalizacja ?debug=1 dla nawigacji do index.html
   const cacheKey = url.pathname === '/' ? './index.html' : url.pathname;
 
   event.respondWith(
-    caches.match(cacheKey).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request)
-        .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match('./index.html'));
-    })
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.ok && response.type === 'basic') {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(cacheKey).then((cached) => cached || caches.match('./index.html')))
   );
 });
